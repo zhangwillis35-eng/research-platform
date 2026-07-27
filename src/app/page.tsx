@@ -128,7 +128,7 @@ export default function HomePage() {
                 AI-Powered Academic Research Platform
               </p>
               <h1 className="font-heading text-4xl sm:text-5xl lg:text-6xl font-bold leading-[1.1] tracking-tight">
-                从领域结构到研究设计
+                从管理学领域结构到研究设计
                 <br />
                 <span className="bg-gradient-to-r from-teal via-primary to-teal bg-clip-text text-transparent animate-shimmer">
                   全流程 AI 赋能
