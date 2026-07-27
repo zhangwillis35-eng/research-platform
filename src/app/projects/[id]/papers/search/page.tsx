@@ -1183,6 +1183,16 @@ Note journal rankings (UTD24/FT50/ABS4*). Use Chinese academic writing style.`,
 
   // ─── Search history handlers (used by SearchHistoryPanel) ───
   function resetConversation() {
+    // Abort any in-flight/completed background search and clear its persisted
+    // result. The searchManager is a shared singleton — without this, a running
+    // search from the previous conversation (or a stale "done" result restored
+    // from sessionStorage on refresh) would repopulate the new conversation.
+    searchManager.reset();
+    lastProcessedRef.current = 0;
+    setLoading(false);
+    setSearchProgress([]);
+    setChatInput("");
+
     setActiveSearchId(`new-${Date.now()}`);
     setPapers([]);
     setMeta(null);

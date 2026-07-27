@@ -301,6 +301,9 @@ class BackgroundSearchManager {
   /** Mark the current result as consumed (prevents re-processing on remount) */
   markConsumed() {
     this.state.consumed = true;
+    // Persist the flag — otherwise a page refresh restores consumed=false and
+    // the stale result gets re-applied to whatever conversation is open.
+    this.saveState();
   }
 
   /** Reset to idle */
