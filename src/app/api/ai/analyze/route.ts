@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { callAI, setAIContext } from "@/lib/ai";
+import { callAI, setAIContext, DEEPSEEK_CONCURRENCY } from "@/lib/ai";
 import type { AIProvider } from "@/lib/ai";
 import { requireAuth } from "@/lib/auth";
 import { concurrentPool } from "@/lib/concurrent-pool";
@@ -203,7 +203,7 @@ export async function POST(request: Request) {
               // Skip failed batch
             }
           },
-          4, // 4 concurrent batches
+          DEEPSEEK_CONCURRENCY.VARIABLES_BATCH,
         );
 
         // Merge: deduplicate same IV→DV pairs, combine sources

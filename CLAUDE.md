@@ -4,7 +4,7 @@
 
 - **Framework**: Next.js 16 (App Router, Turbopack), React 19, TypeScript 5
 - **Database**: PostgreSQL (Neon) via Prisma 7, schema at `prisma/schema.prisma`
-- **AI Providers**: DeepSeek V4 Flash (default, `deepseek-fast`), Gemini, Claude, GPT-4o — routed via `src/lib/ai/index.ts`
+- **AI Providers**: DeepSeek-V4.1-Flash-1017 (default, API slug `deepseek-flash`, provider `deepseek-fast`), Gemini, Claude, GPT-4o — routed via `src/lib/ai/index.ts`
 - **Analysis Engine**: Stanford STORM (built-in, `scripts/storm-bridge.py`) + NotebookLM (external MCP)
 - **Search Sources**: Google Scholar (Serper), Semantic Scholar, OpenAlex, arXiv, CORE
 - **State Persistence**: `usePersistedState` hook → sessionStorage (survives refresh)
@@ -57,7 +57,9 @@
 - Year validation: reject years > current year (Serper sometimes returns arXiv IDs as years).
 
 ### Performance
-- DeepSeek relevance scoring: single mode (1 paper/call, best differentiation), 25 concurrent, noThinking.
+- DeepSeek-V4.1-Flash-1017 (`deepseek-flash`): persistent direct HTTP/1.1 keep-alive pool (`connections: 300`, `keepAliveTimeout: 60s`), centralized concurrency config in `src/lib/ai/concurrency.ts`.
+- DeepSeek relevance scoring: single mode (1 paper/call, best differentiation), 200 concurrent, noThinking (benchmarked 55.2 req/s, 150 papers in ~4.2s, 0% 429).
+- Batch deep analysis: 80 concurrent full-text (cap 120), 40 concurrent abstract-batch (10 papers/batch).
 - Scoring pool: 3x limit (min 60, max 150) papers enter enrichment + scoring; unlimited mode (999) scores all.
 - arXiv papers are NEVER dropped: exempt from the scoring-pool cap, from journal-quality filters (year filters still apply), and from the final limit (kept when relevance ≥ 5 or unscored).
 - Full-text fetcher: 5s per-strategy timeout, 15s per-paper total timeout.

@@ -147,8 +147,7 @@ export default async function ProjectOverview({
             </h3>
             <div className="grid sm:grid-cols-2 gap-x-8 gap-y-1.5 pl-4">
               {([
-                { name: "DeepSeek V4 Flash / Pro", desc: "默认模型，结构化提取与深度分析", ok: true },
-                { name: "DeepSeek R1", desc: "深度推理模型", ok: true },
+                { name: "DeepSeek-V4.1-Flash-1017", desc: "默认模型 (deepseek-flash)，高并发极速提取与深度分析", ok: true },
                 { name: "Google Gemini 3.x", desc: "Google 多模态模型", ok: true },
                 { name: "OpenAI GPT-4o", desc: "OpenAI 旗舰模型", ok: true },
                 { name: "Anthropic Claude Sonnet 4", desc: "结构化输出与长文本", ok: true },

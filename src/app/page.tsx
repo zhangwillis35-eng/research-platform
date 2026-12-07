@@ -239,7 +239,7 @@ export default function HomePage() {
             <p className="text-sm uppercase tracking-wide text-primary-foreground/60 mb-6">多模型自由切换</p>
             <div className="grid sm:grid-cols-3 lg:grid-cols-6 gap-4">
               {[
-                { name: "DeepSeek V4", tag: "Flash / Pro / R1" },
+                { name: "DeepSeek V4.1", tag: "Flash-1017" },
                 { name: "GPT-4o", tag: "OpenAI" },
                 { name: "Claude 4", tag: "Anthropic" },
                 { name: "Gemini 3.x", tag: "Google" },

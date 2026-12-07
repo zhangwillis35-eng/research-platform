@@ -1786,7 +1786,9 @@ Note journal rankings (UTD24/FT50/ABS4*). Use Chinese academic writing style.`,
                     gemini: "Gemini 2.5 Flash",
                     "gemini-flash": "Gemini 2.5 Flash",
                     chatgpt: "GPT-4o",
-                    deepseek: "DeepSeek Reasoning",
+                    deepseek: "DeepSeek-V4.1-Flash-1017",
+                    "deepseek-fast": "DeepSeek-V4.1-Flash-1017",
+                    "deepseek-pro": "DeepSeek-V4.1-Flash-1017",
                     claude: "Claude Sonnet 4",
                   } as Record<string, string>)[aiProvider]
                 }

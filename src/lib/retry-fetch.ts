@@ -16,6 +16,8 @@ interface RetryOptions {
   timeoutMs?: number;
   /** Caller abort signal — combined with the per-attempt timeout. Aborting it stops retries immediately. */
   signal?: AbortSignal;
+  /** Bypass HTTP_PROXY and use persistent direct pooled HTTP/1.1 sockets (for domestic/no-proxy APIs like DeepSeek). */
+  direct?: boolean;
 }
 
 const DEFAULT_RETRY_ON = [429, 503];
@@ -43,7 +45,11 @@ export async function fetchWithRetry(
         : timeoutSignal;
       const mergedInit = init ? { ...init, signal } : { signal };
 
-      const res = await proxyFetch(url, mergedInit as RequestInit & { body?: string });
+      const res = await proxyFetch(
+        url,
+        mergedInit as RequestInit & { body?: string },
+        options?.direct ? { direct: true } : undefined
+      );
 
       if (!retryOn.includes(res.status) || attempt === maxRetries) {
         return res;

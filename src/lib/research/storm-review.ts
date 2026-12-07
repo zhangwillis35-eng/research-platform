@@ -4,7 +4,7 @@
  * Phase 1 (Pre-write): Perspective discovery → outline
  * Phase 2 (Write): Parallel section generation → merge → coherence pass
  */
-import { callAI, streamAI } from "@/lib/ai";
+import { callAI, streamAI, DEEPSEEK_CONCURRENCY } from "@/lib/ai";
 import type { AIProvider } from "@/lib/ai";
 import type { UnifiedPaper } from "@/lib/sources/types";
 import { concurrentPool } from "@/lib/concurrent-pool";
@@ -158,7 +158,7 @@ export async function* generateReviewStream(
   const bodyTarget = Math.round(totalTarget * 0.85);
   const perSectionTarget = Math.round(bodyTarget / sectionCount);
 
-  // Generate all sections in parallel (up to 4 concurrent)
+  // Generate all sections in parallel (single wave on DeepSeek-V4.1-Flash-1017)
   yield `正在并行生成 ${sectionCount} 个章节...\n\n`;
 
   const sectionTexts = new Array<string>(sectionCount).fill("");
@@ -169,7 +169,7 @@ export async function* generateReviewStream(
       sectionTexts[idx] = text;
       return text;
     },
-    4,
+    DEEPSEEK_CONCURRENCY.REVIEW_SECTIONS,
   );
 
   // Assemble draft

@@ -8,7 +8,8 @@ import { callGLM, streamGLM } from "./glm-client";
 import { logTokenUsage } from "../token-logger";
 
 export type { AIProvider, AIRequestOptions, AIResponse } from "./types";
-export { PROVIDER_MODELS } from "./types";
+export { PROVIDER_MODELS, DEEPSEEK_MODEL, DEEPSEEK_MODEL_LABEL } from "./types";
+export { DEEPSEEK_CONCURRENCY } from "./concurrency";
 
 export const AI_PROVIDERS: {
   id: AIProvider;
@@ -17,18 +18,8 @@ export const AI_PROVIDERS: {
 }[] = [
   {
     id: "deepseek-fast",
-    name: "DeepSeek V4 Flash（默认）",
-    description: "最快的分析模型，结构化提取首选，免代理",
-  },
-  {
-    id: "deepseek-pro",
-    name: "DeepSeek V4 Pro",
-    description: "DeepSeek 最强模型，深度分析，免代理",
-  },
-  {
-    id: "deepseek",
-    name: "DeepSeek R1",
-    description: "DeepSeek 推理模型，深度思考（较慢），免代理",
+    name: "DeepSeek-V4.1-Flash-1017（默认）",
+    description: "最快的分析模型（deepseek-flash），高并发极速响应，免代理",
   },
   {
     id: "gemini-pro",

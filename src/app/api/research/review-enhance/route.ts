@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth";
-import { setAIContext } from "@/lib/ai";
+import { setAIContext, DEEPSEEK_CONCURRENCY } from "@/lib/ai";
 import type { AIProvider } from "@/lib/ai";
+import { concurrentPool } from "@/lib/concurrent-pool";
 import {
   analyzeDraft,
   analyzeGaps,
@@ -153,56 +154,69 @@ export async function POST(request: Request) {
       const searchPapersRaw = searchResult.papers.slice(0, 50);
       send({ type: "status", message: `检索到 ${searchPapersRaw.length} 篇高质量论文，正在批量分析...` });
 
-      // Step 2: Batch AI analysis (1 call per 10 papers instead of 1 per paper)
+      // Step 2: Parallel batch AI analysis (1 call per 10 papers via concurrentPool)
       const { callAI: callAIBatch } = await import("@/lib/ai");
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const analyzedPapers: Array<any> = [];
-
       const BATCH = 10;
+      const batches: Array<{ papers: typeof searchPapersRaw; offset: number }> = [];
       for (let i = 0; i < searchPapersRaw.length; i += BATCH) {
-        const batch = searchPapersRaw.slice(i, i + BATCH);
-        send({ type: "status", message: `批量分析: ${Math.min(i + BATCH, searchPapersRaw.length)}/${searchPapersRaw.length}...` });
-
-        const paperList = batch.map((p, j) => {
-          const authors = typeof p.authors === "string" ? p.authors : (p.authors ?? []).map((a: { name: string }) => a.name).join(", ");
-          return `[${j}] ${p.title} (${p.year}) — ${authors} | ${p.venue}\n摘要: ${(p.abstract ?? "").slice(0, 300)}`;
-        }).join("\n\n");
-
-        let batchAnalysis: Record<string, string> = {};
-        try {
-          const res = await callAIBatch({
-            provider: pipelineProvider,
-            system: `分析以下学术论文。对每篇论文，用1-2句话总结核心发现和理论贡献。
-Output JSON: {"0": "分析...", "1": "分析...", ...} — key是论文编号。`,
-            messages: [{ role: "user", content: paperList }],
-            jsonMode: true,
-            noThinking: true,
-            temperature: 0.2,
-            maxTokens: 2000,
-          });
-          batchAnalysis = JSON.parse(res.content);
-        } catch { /* skip */ }
-
-        for (let j = 0; j < batch.length; j++) {
-          const p = batch[j];
-          const authors = typeof p.authors === "string" ? p.authors : (p.authors ?? []).map((a: { name: string }) => a.name).join(", ");
-          const ext = p as unknown as Record<string, unknown>;
-          analyzedPapers.push({
-            title: p.title,
-            authors,
-            year: p.year ?? 0,
-            venue: String(p.venue ?? ""),
-            abstract: p.abstract ?? "",
-            aiAnalysis: batchAnalysis[String(j)] ?? "",
-            citationCount: p.citationCount ?? 0,
-            doi: p.doi,
-            relevanceScore: ext.relevanceScore,
-            relevanceReason: ext.relevanceReason,
-            journalRanking: ext.journalRanking ?? p.journalRanking,
-            journalMeta: ext.journalMeta ?? p.journalMeta,
-          });
-        }
+        batches.push({ papers: searchPapersRaw.slice(i, i + BATCH), offset: i });
       }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const analyzedSlots: Array<any> = new Array(searchPapersRaw.length);
+      let analyzedCount = 0;
+
+      await concurrentPool(
+        batches,
+        async ({ papers: batch, offset }) => {
+          const paperList = batch.map((p, j) => {
+            const authors = typeof p.authors === "string" ? p.authors : (p.authors ?? []).map((a: { name: string }) => a.name).join(", ");
+            return `[${j}] ${p.title} (${p.year}) — ${authors} | ${p.venue}\n摘要: ${(p.abstract ?? "").slice(0, 300)}`;
+          }).join("\n\n");
+
+          let batchAnalysis: Record<string, string> = {};
+          try {
+            const res = await callAIBatch({
+              provider: pipelineProvider,
+              signal: request.signal,
+              system: `分析以下学术论文。对每篇论文，用1-2句话总结核心发现和理论贡献。
+Output JSON: {"0": "分析...", "1": "分析...", ...} — key是论文编号。`,
+              messages: [{ role: "user", content: paperList }],
+              jsonMode: true,
+              noThinking: true,
+              temperature: 0.2,
+              maxTokens: 2000,
+            });
+            batchAnalysis = JSON.parse(res.content);
+          } catch { /* skip */ }
+
+          for (let j = 0; j < batch.length; j++) {
+            const p = batch[j];
+            const authors = typeof p.authors === "string" ? p.authors : (p.authors ?? []).map((a: { name: string }) => a.name).join(", ");
+            const ext = p as unknown as Record<string, unknown>;
+            analyzedSlots[offset + j] = {
+              title: p.title,
+              authors,
+              year: p.year ?? 0,
+              venue: String(p.venue ?? ""),
+              abstract: p.abstract ?? "",
+              aiAnalysis: batchAnalysis[String(j)] ?? "",
+              citationCount: p.citationCount ?? 0,
+              doi: p.doi,
+              relevanceScore: ext.relevanceScore,
+              relevanceReason: ext.relevanceReason,
+              journalRanking: ext.journalRanking ?? p.journalRanking,
+              journalMeta: ext.journalMeta ?? p.journalMeta,
+            };
+          }
+          analyzedCount += batch.length;
+          send({ type: "status", message: `批量分析: ${analyzedCount}/${searchPapersRaw.length}...` });
+        },
+        DEEPSEEK_CONCURRENCY.REVIEW_ENHANCE_BATCH,
+        undefined,
+        request.signal
+      );
+
+      const analyzedPapers = analyzedSlots.filter(Boolean);
 
       send({ type: "status", message: `${analyzedPapers.length} 篇分析完成，正在 Gap 检测...` });
 

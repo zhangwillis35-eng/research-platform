@@ -3,7 +3,7 @@
 STORM Bridge — Runs Stanford STORM analysis on academic papers.
 
 Optimized for ScholarFlow's academic research pipeline:
-- Uses DeepSeek V4 Flash via litellm
+- Uses DeepSeek-V4.1-Flash-1017 (official API slug: deepseek-flash) via litellm
 - Generates structured literature reviews from paper full text
 - Supports different analysis modes: review, variables, theories, gaps
 
@@ -252,7 +252,7 @@ def run_analysis(topic: str, papers: list, mode: str, api_key: str):
     system = PROMPTS.get(mode, PROMPTS["review"])
 
     response = litellm.completion(
-        model="deepseek/deepseek-chat",
+        model="deepseek/deepseek-flash",
         api_key=api_key,
         api_base="https://api.deepseek.com",
         messages=[
@@ -261,6 +261,7 @@ def run_analysis(topic: str, papers: list, mode: str, api_key: str):
         ],
         temperature=0.7,
         max_tokens=8000,
+        extra_body={"thinking": {"type": "disabled"}},
     )
 
     return {

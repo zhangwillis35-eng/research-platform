@@ -18,9 +18,7 @@ const providers: {
   disabled?: boolean;
   note?: string;
 }[] = [
-  { id: "deepseek-fast", name: "DeepSeek V4 Flash", tag: "最快", tagColor: "text-blue-500" },
-  { id: "deepseek-pro", name: "DeepSeek V4 Pro", tag: "最强", tagColor: "text-blue-700" },
-  { id: "deepseek", name: "DeepSeek R1", tag: "深度推理", tagColor: "text-blue-600" },
+  { id: "deepseek-fast", name: "DeepSeek-V4.1-Flash-1017", tag: "最快", tagColor: "text-blue-500" },
   { id: "qwen", name: "通义千问 Qwen Plus", tag: "国产", tagColor: "text-orange-500" },
   { id: "glm", name: "智谱 GLM-4 Plus", tag: "国产", tagColor: "text-purple-500" },
   { id: "gemini-pro", name: "Gemini 2.5 Pro", tag: "暂停", tagColor: "text-gray-400", disabled: true, note: "需代理，暂未接入" },
@@ -41,7 +39,7 @@ export function AIProviderSelect({
 
   return (
     <Select value={safeValue} onValueChange={(v) => v && onChange(v as AIProvider)}>
-      <SelectTrigger className="w-[200px]">
+      <SelectTrigger className="w-[240px]">
         <SelectValue placeholder="选择 AI 模型" />
       </SelectTrigger>
       <SelectContent>

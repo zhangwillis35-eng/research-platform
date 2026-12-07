@@ -8,7 +8,7 @@
  */
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { callAI, setAIContext } from "@/lib/ai";
+import { callAI, setAIContext, DEEPSEEK_CONCURRENCY } from "@/lib/ai";
 import { requireProjectAccess } from "@/lib/auth";
 import { searchArxiv } from "@/lib/sources/arxiv";
 import { searchGoogleScholar } from "@/lib/sources/google-scholar";
@@ -350,7 +350,7 @@ async function batchAnalyzePapers(paperIds: string[]) {
 
   // Batch into groups of 10, run with controlled concurrency
   const BATCH = 10;
-  const ANALYSIS_CONCURRENCY = 5; // 5 parallel AI calls
+  const ANALYSIS_CONCURRENCY = DEEPSEEK_CONCURRENCY.WEEKLY_DIGEST; // parallel AI calls
   const batches: typeof papers[] = [];
   for (let i = 0; i < papers.length; i += BATCH) {
     batches.push(papers.slice(i, i + BATCH));

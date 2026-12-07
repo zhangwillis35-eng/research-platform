@@ -1,21 +1,22 @@
 import { requireAuth } from "@/lib/auth";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { callAI, setAIContext } from "@/lib/ai";
+import { callAI, setAIContext, DEEPSEEK_CONCURRENCY } from "@/lib/ai";
 import type { AIProvider } from "@/lib/ai";
 import { concurrentPool } from "@/lib/concurrent-pool";
 import { batchFetchFullText } from "@/lib/research/fulltext-fetcher";
 
-const MAX_CONCURRENCY = 15;
+const DEFAULT_CONCURRENCY = DEEPSEEK_CONCURRENCY.FULLTEXT_ANALYSIS;
+const MAX_CONCURRENCY = DEEPSEEK_CONCURRENCY.FULLTEXT_ANALYSIS_MAX;
 const FULLTEXT_CONCURRENCY = 20;
 const DEFAULT_PROVIDER: AIProvider = "deepseek-fast";
 
 // Abstract-only papers are analyzed in batches — one LLM call per 10 papers
 const ABSTRACT_BATCH_SIZE = 10;
-const ABSTRACT_BATCH_CONCURRENCY = 5;
+const ABSTRACT_BATCH_CONCURRENCY = DEEPSEEK_CONCURRENCY.BATCH_ANALYSIS;
 
 // Max full text chars to send to LLM per paper
-// deepseek-chat has 64K context; ~8K per paper leaves room for prompt + output
+// DeepSeek-V4.1-Flash-1017 (deepseek-flash) supports 1M context; ~8K per paper keeps latency low
 const MAX_FULLTEXT_PER_PAPER = 8000;
 
 const SYSTEM_PROMPT_FULLTEXT =
@@ -135,7 +136,7 @@ export async function POST(request: Request) {
   }
 
   const aiProvider = provider ?? DEFAULT_PROVIDER;
-  const poolSize = Math.min(concurrency ?? MAX_CONCURRENCY, MAX_CONCURRENCY);
+  const poolSize = Math.min(concurrency ?? DEFAULT_CONCURRENCY, MAX_CONCURRENCY);
 
   const papers = await prisma.paper.findMany({
     where: { id: { in: paperIds }, aiAnalysis: null },

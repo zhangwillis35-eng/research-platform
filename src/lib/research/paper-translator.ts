@@ -7,7 +7,7 @@
  * - Term extraction with self-verification round
  * - Temperature 0.1 for consistency across sections
  */
-import { callAI, streamAI } from "@/lib/ai";
+import { callAI, streamAI, DEEPSEEK_CONCURRENCY } from "@/lib/ai";
 import type { AIProvider } from "@/lib/ai";
 import { batchStream } from "@/lib/batch-stream";
 
@@ -165,7 +165,7 @@ Output JSON (ALL values in Chinese 中文):
 
 // ─── Public API ────────────────────────────────────────────
 
-const PARALLEL = 3; // Background parallel translation concurrency
+const PARALLEL = DEEPSEEK_CONCURRENCY.TRANSLATE_SECTIONS; // Background parallel translation concurrency
 
 /**
  * Hybrid streaming strategy:

@@ -6,7 +6,7 @@
  *               moderator, control_variable, theory, method
  * Relation types: DIRECT, MEDIATION, MODERATION
  */
-import { callAI } from "@/lib/ai";
+import { callAI, DEEPSEEK_CONCURRENCY } from "@/lib/ai";
 import type { AIProvider } from "@/lib/ai";
 import { concurrentPool } from "@/lib/concurrent-pool";
 
@@ -159,7 +159,7 @@ export async function batchExtract(
         : `Title: ${paper.title}\n\n${paper.text}`;
       return extractEntitiesAndRelations(text, index, provider);
     },
-    10,
+    DEEPSEEK_CONCURRENCY.GLINER_EXTRACT,
     (completed, total) => {
       onProgress?.(completed, total);
     },

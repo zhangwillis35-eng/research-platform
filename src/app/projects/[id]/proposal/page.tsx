@@ -42,7 +42,7 @@ export default function ProposalPage() {
   const projectId = params.id as string;
 
   const NS = `proposal-${projectId}`;
-  const [aiProvider, setAiProvider] = usePersistedState<AIProvider>(NS, "provider", "deepseek-pro");
+  const [aiProvider, setAiProvider] = usePersistedState<AIProvider>(NS, "provider", "deepseek-fast");
   const [papers, setPapers] = usePersistedState<Paper[]>(NS, "papers", []);
   const [analysisEngine, setAnalysisEngine] = usePersistedState<AnalysisEngine>(NS, "engine", "builtin");
   const [proposalText, setProposalText] = usePersistedState<string>(NS, "proposalText", "");

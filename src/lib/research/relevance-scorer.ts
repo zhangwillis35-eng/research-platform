@@ -3,11 +3,11 @@
  *
  * Speed-optimized:
  * - NO full-text fetching (uses abstract only — full text is for batch-analyze)
- * - 30 concurrent AI calls (avoids DeepSeek server-side throttling)
- * - Batch mode for 50+ papers (5 papers per AI call)
+ * - 200 concurrent AI calls (benchmarked optimal sweet spot on DeepSeek-V4.1-Flash-1017 / deepseek-flash)
+ * - Batch mode disabled (single mode: 1 paper/call for best score differentiation)
  * - noThinking mode for fastest structured extraction
  */
-import { callAI } from "@/lib/ai";
+import { callAI, DEEPSEEK_CONCURRENCY } from "@/lib/ai";
 import type { AIProvider } from "@/lib/ai";
 import type { UnifiedPaper } from "@/lib/sources/types";
 import { concurrentPool } from "@/lib/concurrent-pool";
@@ -34,9 +34,9 @@ export interface ScoredPaper extends UnifiedPaper {
   hasFullText?: boolean;
 }
 
-// 25 concurrent — DeepSeek tolerates this well; fetchWithRetry backs off on 429.
-// Raised from 5 so the larger scoring pool (3x limit) finishes in the same wall time.
-const SCORING_CONCURRENCY = 25;
+// 200 concurrent — benchmarked optimal on DeepSeek-V4.1-Flash-1017 (deepseek-flash):
+// flat p50=2.3s, lowest p90=3.17s, 55.2 req/s, 0% 429; 60-150 paper pools finish in 1 wave (~4.2s).
+const SCORING_CONCURRENCY = DEEPSEEK_CONCURRENCY.SCORING;
 // Single mode: 1 paper per LLM call — best score differentiation
 const BATCH_SCORING_THRESHOLD = 999; // disabled — always single mode
 const SCORING_DEFAULT_PROVIDER: AIProvider = "deepseek-fast";

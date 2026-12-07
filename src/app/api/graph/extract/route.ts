@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { callAI, setAIContext } from "@/lib/ai";
+import { callAI, setAIContext, DEEPSEEK_CONCURRENCY } from "@/lib/ai";
 import type { AIProvider } from "@/lib/ai";
 import { requireAuth } from "@/lib/auth";
 import { concurrentPool } from "@/lib/concurrent-pool";
@@ -258,7 +258,7 @@ function mergeSubGraphs(subGraphs: SubGraph[], paperOffsets: number[]): SubGraph
 
 // ─── Batch size for parallel sub-agent extraction ─────
 const BATCH_SIZE = 8; // Papers per sub-agent (sweet spot for LLM context quality)
-const EXTRACTION_CONCURRENCY = 8; // Parallel sub-agent count (increased from 5)
+const EXTRACTION_CONCURRENCY = DEEPSEEK_CONCURRENCY.GRAPH_EXTRACT; // Parallel sub-agent count
 
 export async function POST(request: Request) {
   try {
