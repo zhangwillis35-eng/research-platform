@@ -19,11 +19,14 @@ export async function POST(request: Request) {
     }
 
     // Set admin session cookie (24h)
+    const isHttps =
+      request.headers.get("x-forwarded-proto") === "https" ||
+      request.url.startsWith("https://");
     const token = crypto.randomBytes(32).toString("hex");
     const cookieStore = await cookies();
     cookieStore.set("admin_token", token, {
       httpOnly: true,
-      secure: true,
+      secure: isHttps,
       sameSite: "lax",
       maxAge: 60 * 60 * 24,
       path: "/",

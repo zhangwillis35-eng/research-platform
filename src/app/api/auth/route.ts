@@ -17,6 +17,9 @@ function generateInviteCode(): string {
 // POST /api/auth — register, verify-invite, login, logout, me
 export async function POST(request: Request) {
   try {
+    const isHttps =
+      request.headers.get("x-forwarded-proto") === "https" ||
+      request.url.startsWith("https://");
     const body = await request.json();
     const { action } = body as { action: string };
 
@@ -113,7 +116,7 @@ export async function POST(request: Request) {
       const cookieStore = await cookies();
       cookieStore.set("user_id", user.id, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
+        secure: isHttps,
         sameSite: "lax",
         maxAge: 60 * 60 * 24 * 30,
         path: "/",
@@ -145,7 +148,7 @@ export async function POST(request: Request) {
       const cookieStore = await cookies();
       cookieStore.set("user_id", user.id, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
+        secure: isHttps,
         sameSite: "lax",
         maxAge: 60 * 60 * 24 * 30,
         path: "/",
