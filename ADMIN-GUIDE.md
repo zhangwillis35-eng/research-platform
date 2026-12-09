@@ -30,8 +30,8 @@
 
 | 项目 | 值 |
 |------|-----|
-| 服务器 IP | 103.38.80.155 |
-| 系统 | Ubuntu 22.04 |
+| 服务器 IP | 85.137.244.11 |
+| 系统 | Debian 12 |
 | 项目路径 | /opt/scholarflow |
 | 域名 | scholarflow-willis.cn |
 | 数据库 | Neon PostgreSQL（新加坡） |
@@ -40,7 +40,7 @@
 ### SSH 登录
 
 ```bash
-ssh root@103.38.80.155
+ssh root@85.137.244.11
 ```
 
 ---
@@ -64,7 +64,7 @@ npm run dev
 git add -A && git commit -m "描述改动" && git push
 
 # 2. SSH 到服务器
-ssh root@103.38.80.155
+ssh root@85.137.244.11
 
 # 3. 拉取代码并重新构建
 cd /opt/scholarflow && git pull && docker compose down && docker compose up -d --build
@@ -100,7 +100,7 @@ rm -rf .next && npm run dev
 **查看生产日志**
 
 ```bash
-ssh root@103.38.80.155
+ssh root@85.137.244.11
 cd /opt/scholarflow && docker compose logs -f --tail=100
 ```
 
