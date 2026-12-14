@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -87,7 +86,6 @@ function PasswordStrength({ password }: { password: string }) {
 }
 
 export default function LoginPage() {
-  const router = useRouter();
   const [mode, setMode] = useState<Mode>("login");
 
   // Login
@@ -118,11 +116,10 @@ export default function LoginPage() {
         body: JSON.stringify({ action: "login", email: loginEmail, password: loginPassword }),
       });
       const data = await res.json();
-      if (!res.ok) { setError(data.error); return; }
-      router.replace("/projects");
+      if (!res.ok) { setError(data.error); setLoading(false); return; }
+      window.location.replace("/projects");
     } catch {
       setError("网络错误，请检查网络后重试");
-    } finally {
       setLoading(false);
     }
   }
@@ -163,11 +160,10 @@ export default function LoginPage() {
         body: JSON.stringify({ action: "verify-invite", email: regEmail, inviteCode }),
       });
       const data = await res.json();
-      if (!res.ok) { setError(data.error); return; }
-      router.push("/projects");
+      if (!res.ok) { setError(data.error); setLoading(false); return; }
+      window.location.replace("/projects");
     } catch {
       setError("网络错误，请检查网络后重试");
-    } finally {
       setLoading(false);
     }
   }

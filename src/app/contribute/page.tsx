@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { usePersistedState } from "@/hooks/use-persisted-state";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,7 +45,6 @@ function PasswordInput({
 }
 
 export default function ContributeLanding() {
-  const router = useRouter();
   const [mode, setMode] = usePersistedState<Mode>("contribute-auth", "mode", "intro");
   const [email, setEmail] = usePersistedState("contribute-auth", "email", "");
   // Password is intentionally NOT persisted (sensitive)
@@ -74,12 +72,12 @@ export default function ContributeLanding() {
 
       if (!res.ok) {
         setError(data.error || "操作失败");
+        setLoading(false);
         return;
       }
-      router.push("/contribute/dashboard");
+      window.location.replace("/contribute/dashboard");
     } catch {
       setError("网络错误，请重试");
-    } finally {
       setLoading(false);
     }
   }

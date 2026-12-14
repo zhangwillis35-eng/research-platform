@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -72,7 +71,6 @@ const CATEGORY_LABELS: Record<string, string> = {
 };
 
 export default function ContributorDashboard() {
-  const router = useRouter();
   const [stories, setStories] = useState<StoryPreview[]>([]);
   const [nickname, setNickname] = useState("");
   const [loading, setLoading] = useState(true);
@@ -102,7 +100,7 @@ export default function ContributorDashboard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "logout" }),
       });
-      router.push("/contribute");
+      window.location.replace("/contribute");
     } catch {
       toast.error("退出登录失败，请重试");
     }

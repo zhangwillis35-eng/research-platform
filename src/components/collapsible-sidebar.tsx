@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useState, useEffect, useRef } from "react";
 
 const navItems = [
@@ -22,7 +22,6 @@ const navItems = [
 
 export function CollapsibleSidebar({ projectId }: { projectId: string }) {
   const pathname = usePathname();
-  const router = useRouter();
   const [userName, setUserName] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -56,7 +55,7 @@ export function CollapsibleSidebar({ projectId }: { projectId: string }) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "logout" }),
     });
-    router.push("/login");
+    window.location.replace("/login");
   }
 
   return (

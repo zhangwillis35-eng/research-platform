@@ -5,6 +5,12 @@ const PUBLIC_PATHS = ["/", "/admin"];
 const AUTH_ONLY_PUBLIC = ["/login"]; // logged-in users should be bounced away
 const CONTRIBUTOR_PUBLIC = ["/contribute"]; // contributor landing/login page
 
+function noStoreRedirect(url: URL) {
+  const res = NextResponse.redirect(url);
+  res.headers.set("Cache-Control", "no-store");
+  return res;
+}
+
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
@@ -23,7 +29,7 @@ export function proxy(request: NextRequest) {
   // /contribute (exact) — landing/login page
   if (CONTRIBUTOR_PUBLIC.includes(pathname)) {
     if (contributorId) {
-      return NextResponse.redirect(
+      return noStoreRedirect(
         new URL("/contribute/dashboard", request.url)
       );
     }
@@ -33,7 +39,7 @@ export function proxy(request: NextRequest) {
   // /contribute/* — require contributor session
   if (pathname.startsWith("/contribute/")) {
     if (!contributorId) {
-      return NextResponse.redirect(new URL("/contribute", request.url));
+      return noStoreRedirect(new URL("/contribute", request.url));
     }
     return NextResponse.next();
   }
@@ -43,7 +49,7 @@ export function proxy(request: NextRequest) {
 
   // Redirect logged-in users away from /login immediately (no DB round-trip)
   if (AUTH_ONLY_PUBLIC.includes(pathname) && userId) {
-    return NextResponse.redirect(new URL("/projects", request.url));
+    return noStoreRedirect(new URL("/projects", request.url));
   }
 
   // Allow public paths
@@ -53,7 +59,7 @@ export function proxy(request: NextRequest) {
 
   // Require session cookie for all other routes
   if (!userId) {
-    return NextResponse.redirect(new URL("/login", request.url));
+    return noStoreRedirect(new URL("/login", request.url));
   }
 
   return NextResponse.next();
