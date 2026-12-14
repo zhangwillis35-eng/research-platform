@@ -29,6 +29,18 @@ const FREE_SOURCES: Array<UnifiedPaper["source"]> = [
   "openalex",
 ];
 
+/** Cap any external API call so one slow/hung source never stalls the entire search */
+function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeoutPromise = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  return Promise.race([
+    promise.finally(() => clearTimeout(timer)),
+    timeoutPromise,
+  ]);
+}
+
 /**
  * Search-only mode: just fetch + dedup, no enrichment.
  * Used by smartSearch to avoid repeated enrichment per query.
@@ -44,13 +56,23 @@ export async function searchAllSourcesRaw(
   const isExplicitSources = !!options.sources;
   const skipExtras = isExplicitSources && !sources.includes("semantic_scholar");
 
+  const emptyResult = (source: UnifiedPaper["source"]): SearchResult => ({
+    papers: [],
+    total: 0,
+    source,
+  });
+
   const promises: Promise<SearchResult[]>[] = [
     Promise.all(
       sources.map((source) =>
-        searchBySource(source, options).catch((err) => {
-          console.error(`[${source}] search failed:`, err.message);
-          return { papers: [], total: 0, source } as SearchResult;
-        })
+        withTimeout(
+          searchBySource(source, options).catch((err) => {
+            console.error(`[${source}] search failed:`, err.message);
+            return emptyResult(source);
+          }),
+          10000,
+          emptyResult(source)
+        )
       )
     ),
   ];
@@ -58,42 +80,31 @@ export async function searchAllSourcesRaw(
   // Extra sources — only for non-freeOnly calls (GS queries). Skip for free-source queries
   // to avoid 70+ API calls (7 queries × 10 sources each = way too slow)
   if (!skipExtras && !options.freeOnly) {
+    const fallbackOa: SearchResult = { papers: [], total: 0, source: "openalex" };
     const extraPromises = Promise.all([
-      searchArxiv({ ...options, limit: Math.min(options.limit ?? 10, 10) }).catch(() => ({
-        papers: [] as UnifiedPaper[], total: 0, source: "openalex" as const,
-      })),
-      searchCORE(options.query, Math.min(options.limit ?? 10, 10)).catch(() => ({
-        papers: [] as UnifiedPaper[], total: 0, source: "openalex" as const,
-      })),
-      searchWoS(options.query, Math.min(options.limit ?? 10, 10)).catch(() => ({
-        papers: [] as UnifiedPaper[], total: 0, source: "openalex" as const,
-      })),
+      withTimeout(searchArxiv({ ...options, limit: Math.min(options.limit ?? 10, 10) }).catch(() => fallbackOa), 7000, fallbackOa),
+      withTimeout(searchCORE(options.query, Math.min(options.limit ?? 10, 10)).catch(() => fallbackOa), 7000, fallbackOa),
+      withTimeout(searchWoS(options.query, Math.min(options.limit ?? 10, 10)).catch(() => fallbackOa), 7000, fallbackOa),
       // Targeted search for Nature/Science/top-tier journals
-      searchOpenAlexTopVenues(options.query, {
-        yearFrom: options.yearFrom,
-        yearTo: options.yearTo,
-        limit: 15,
-      }).then(papers => ({
-        papers, total: papers.length, source: "openalex" as const,
-      })).catch(() => ({
-        papers: [] as UnifiedPaper[], total: 0, source: "openalex" as const,
-      })),
+      withTimeout(
+        searchOpenAlexTopVenues(options.query, {
+          yearFrom: options.yearFrom,
+          yearTo: options.yearTo,
+          limit: 15,
+        }).then(papers => ({
+          papers, total: papers.length, source: "openalex" as const,
+        })).catch(() => fallbackOa),
+        7000,
+        fallbackOa
+      ),
       // PubMed — biomedical + many Nature/Science papers
-      searchPubMed({ query: options.query, limit: 15, yearFrom: options.yearFrom, yearTo: options.yearTo }).catch(() => ({
-        papers: [] as UnifiedPaper[], total: 0, source: "openalex" as const,
-      })),
+      withTimeout(searchPubMed({ query: options.query, limit: 15, yearFrom: options.yearFrom, yearTo: options.yearTo }).catch(() => fallbackOa), 7000, fallbackOa),
       // DBLP — CS/IS papers
-      searchDBLP(options.query, 10).catch(() => ({
-        papers: [] as UnifiedPaper[], total: 0, source: "openalex" as const,
-      })),
+      withTimeout(searchDBLP(options.query, 10).catch(() => fallbackOa), 7000, fallbackOa),
       // bioRxiv/medRxiv — preprints
-      searchBioRxiv(options.query, 10).catch(() => ({
-        papers: [] as UnifiedPaper[], total: 0, source: "openalex" as const,
-      })),
+      withTimeout(searchBioRxiv(options.query, 10).catch(() => fallbackOa), 7000, fallbackOa),
       // CrossRef — authoritative DOI/metadata
-      searchCrossRef({ query: options.query, limit: 15, yearFrom: options.yearFrom, yearTo: options.yearTo }).catch(() => ({
-        papers: [] as UnifiedPaper[], total: 0, source: "openalex" as const,
-      })),
+      withTimeout(searchCrossRef({ query: options.query, limit: 15, yearFrom: options.yearFrom, yearTo: options.yearTo }).catch(() => fallbackOa), 7000, fallbackOa),
     ]);
     promises.push(extraPromises);
   }
@@ -121,73 +132,78 @@ export async function enrichPapersBatch(papers: UnifiedPaper[]): Promise<Unified
   // Step 1: Journal rankings (sync, fast)
   const enriched = enrichPapers(papers);
 
-  // Step 1.5: S2 cross-enrichment — fill abstracts/DOIs/PDFs for ALL papers missing them
-  // S2 gives: abstract, TLDR, DOI, openAccessPdf, fieldsOfStudy, referenceCount
+  // Step 1.5: S2 cross-enrichment + Journal metadata — run IN PARALLEL with tight timeouts
   const needS2Enrichment = enriched.filter(
     (p) => !p.abstract || p.abstract.length < 150 || !p.doi || !p.openAccessPdf
   );
-
-  if (needS2Enrichment.length > 0) {
-    console.log(`[aggregator] Cross-enriching ${needS2Enrichment.length} Serper papers via S2 batch...`);
-    try {
-      const s2Map = await batchLookupS2(
-        needS2Enrichment.map((p) => ({ doi: p.doi, title: p.title }))
-      );
-
-      for (const paper of needS2Enrichment) {
-        // Look up by DOI first, then by normalized title
-        const byDoi = paper.doi ? s2Map.get(paper.doi.toLowerCase()) : undefined;
-        const titleKey = paper.title
-          .toLowerCase()
-          .replace(/[^a-z0-9\u4e00-\u9fff]/g, "")
-          .slice(0, 80);
-        const s2 = byDoi || (titleKey.length >= 20 ? s2Map.get(titleKey) : undefined);
-
-        if (s2) {
-          // Fill missing fields from S2
-          if (s2.abstract && s2.abstract.length > (paper.abstract?.length ?? 0)) {
-            paper.abstract = s2.abstract;
-          }
-          if (!paper.doi && s2.doi) paper.doi = s2.doi;
-          if (!paper.openAccessPdf && s2.openAccessPdf) paper.openAccessPdf = s2.openAccessPdf;
-          if (!paper.pdfUrl && s2.pdfUrl) paper.pdfUrl = s2.pdfUrl;
-          if (!paper.externalId && s2.externalId) paper.externalId = s2.externalId;
-          if (!paper.fieldsOfStudy && s2.fieldsOfStudy) paper.fieldsOfStudy = s2.fieldsOfStudy;
-          if (s2.referenceCount > paper.referenceCount) paper.referenceCount = s2.referenceCount;
-          if (s2.citationCount > paper.citationCount) paper.citationCount = s2.citationCount;
-        }
-      }
-      console.log(`[aggregator] S2 cross-enrichment complete: ${s2Map.size} matches`);
-    } catch (err) {
-      console.error("[aggregator] S2 cross-enrichment failed:", (err as Error).message);
-    }
-  }
-
-  // Step 2: Batch enrich unknown journals + abstract pipeline + Unpaywall — ALL IN PARALLEL
   const unknownVenues = [...new Set(
     enriched.filter((p) => p.venue && !p.journalMeta?.impactFactor).map((p) => p.venue!)
   )];
 
-  // Re-evaluate which papers still need abstracts after S2 enrichment
+  const [s2Map, oaMetrics] = await Promise.all([
+    needS2Enrichment.length > 0
+      ? withTimeout(
+          batchLookupS2(
+            needS2Enrichment.map((p) => ({ doi: p.doi, title: p.title }))
+          ).catch((err) => {
+            console.error("[aggregator] S2 cross-enrichment failed:", (err as Error).message);
+            return new Map<string, UnifiedPaper>();
+          }),
+          6000,
+          new Map<string, UnifiedPaper>()
+        )
+      : Promise.resolve(new Map<string, UnifiedPaper>()),
+    unknownVenues.length > 0
+      ? withTimeout(
+          batchEnrichJournals(unknownVenues).catch(() => new Map<string, { impactFactor?: number }>()),
+          6000,
+          new Map<string, { impactFactor?: number }>()
+        )
+      : Promise.resolve(new Map<string, { impactFactor?: number }>()),
+  ]);
+
+  if (s2Map.size > 0) {
+    for (const paper of needS2Enrichment) {
+      const byDoi = paper.doi ? s2Map.get(paper.doi.toLowerCase()) : undefined;
+      const titleKey = paper.title
+        .toLowerCase()
+        .replace(/[^a-z0-9\u4e00-\u9fff]/g, "")
+        .slice(0, 80);
+      const s2 = byDoi || (titleKey.length >= 20 ? s2Map.get(titleKey) : undefined);
+
+      if (s2) {
+        if (s2.abstract && s2.abstract.length > (paper.abstract?.length ?? 0)) {
+          paper.abstract = s2.abstract;
+        }
+        if (!paper.doi && s2.doi) paper.doi = s2.doi;
+        if (!paper.openAccessPdf && s2.openAccessPdf) paper.openAccessPdf = s2.openAccessPdf;
+        if (!paper.pdfUrl && s2.pdfUrl) paper.pdfUrl = s2.pdfUrl;
+        if (!paper.externalId && s2.externalId) paper.externalId = s2.externalId;
+        if (!paper.fieldsOfStudy && s2.fieldsOfStudy) paper.fieldsOfStudy = s2.fieldsOfStudy;
+        if (s2.referenceCount > paper.referenceCount) paper.referenceCount = s2.referenceCount;
+        if (s2.citationCount > paper.citationCount) paper.citationCount = s2.citationCount;
+      }
+    }
+    console.log(`[aggregator] S2 cross-enrichment complete: ${s2Map.size} matches`);
+  }
+
+  // Step 2: Abstract pipeline + Unpaywall — IN PARALLEL with 7s overall cap
   const needAbstract = enriched.filter(
     (p) => !p.abstract || p.abstract.includes("…") || p.abstract.includes("...") || p.abstract.length < 150
   );
 
   const doisNeedingPdf = enriched.filter((p) => p.doi && !p.openAccessPdf).map((p) => p.doi!);
 
-  // Run journal enrichment, abstract enrichment (passes 1-3 parallel), and Unpaywall ALL concurrently
-  const [oaMetrics, , unpaywallResults] = await Promise.all([
-    // Journal metadata from OpenAlex
-    unknownVenues.length > 0
-      ? batchEnrichJournals(unknownVenues)
-      : Promise.resolve(new Map<string, { impactFactor?: number }>()),
-
-    // Abstract enrichment — passes 1-3 in parallel, then pass 4 sequential
-    enrichAbstracts(needAbstract),
-
-    // Unpaywall open access links
+  const [, unpaywallResults] = await Promise.all([
+    withTimeout(enrichAbstracts(needAbstract), 7000, undefined),
     doisNeedingPdf.length > 0
-      ? batchFindOpenAccess(doisNeedingPdf.slice(0, 30))
+      ? withTimeout(
+          batchFindOpenAccess(doisNeedingPdf.slice(0, 30)).catch(
+            () => new Map<string, { isOpenAccess: boolean; oaUrl?: string }>()
+          ),
+          7000,
+          new Map<string, { isOpenAccess: boolean; oaUrl?: string }>()
+        )
       : Promise.resolve(new Map<string, { isOpenAccess: boolean; oaUrl?: string }>()),
   ]);
 
@@ -258,12 +274,13 @@ async function enrichAbstracts(needAbstract: UnifiedPaper[]): Promise<void> {
           {
             method: "POST",
             headers,
+            signal: AbortSignal.timeout(5000),
             body: JSON.stringify({
               ids: s2Papers.map((p) => `DOI:${p.doi}`),
               fields: "abstract,tldr",
             }),
           },
-          { maxRetries: 2, baseDelayMs: 2000 },
+          { maxRetries: 0, baseDelayMs: 500 },
         );
         if (!res.ok) return;
         const results: (Record<string, unknown> | null)[] = await res.json();

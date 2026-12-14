@@ -27,13 +27,24 @@ export function CollapsibleSidebar({ projectId }: { projectId: string }) {
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const cached = sessionStorage.getItem("sf-user-name");
+    if (cached) {
+      setUserName(cached);
+      return;
+    }
     fetch("/api/auth", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "me" }),
     })
       .then((r) => r.json())
-      .then((d) => setUserName(d.user?.name || d.user?.phone || null))
+      .then((d) => {
+        const name = d.user?.name || d.user?.phone || null;
+        if (name) {
+          sessionStorage.setItem("sf-user-name", name);
+          setUserName(name);
+        }
+      })
       .catch(() => {});
   }, []);
 
@@ -50,6 +61,7 @@ export function CollapsibleSidebar({ projectId }: { projectId: string }) {
   }, [menuOpen]);
 
   async function handleLogout() {
+    sessionStorage.removeItem("sf-user-name");
     await fetch("/api/auth", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

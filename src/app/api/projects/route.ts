@@ -1,16 +1,14 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { deletePdf } from "@/lib/oss";
-import { getSessionUser } from "@/lib/auth";
+import { requireAuth } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 // GET /api/projects — returns projects owned by the logged-in user
 export async function GET() {
-  const user = await getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const user = await requireAuth();
+  if (user instanceof NextResponse) return user;
 
   const projects = await prisma.researchProject.findMany({
     where: { userId: user.id },
@@ -25,10 +23,8 @@ export async function GET() {
 
 // DELETE /api/projects?id=xxx — only the owner can delete
 export async function DELETE(request: Request) {
-  const user = await getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const user = await requireAuth();
+  if (user instanceof NextResponse) return user;
 
   const { searchParams } = new URL(request.url);
   const id = searchParams.get("id");
@@ -74,10 +70,8 @@ export async function DELETE(request: Request) {
 
 // POST /api/projects — creates a project for the logged-in user
 export async function POST(request: Request) {
-  const user = await getSessionUser();
-  if (!user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const user = await requireAuth();
+  if (user instanceof NextResponse) return user;
 
   try {
     const body = await request.json();

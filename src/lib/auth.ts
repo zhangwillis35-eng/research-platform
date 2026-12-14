@@ -68,8 +68,9 @@ export async function requireAuthFull(): Promise<SessionUser | NextResponse> {
 export async function requireProjectAccess(
   projectId: string
 ): Promise<SessionUser | NextResponse> {
-  const user = await getSessionUser();
-  if (!user) {
+  const cookieStore = await cookies();
+  const userId = cookieStore.get("user_id")?.value;
+  if (!userId) {
     return NextResponse.json({ error: "请先登录" }, { status: 401 });
   }
 
@@ -78,11 +79,11 @@ export async function requireProjectAccess(
     select: { userId: true },
   });
 
-  if (!project || project.userId !== user.id) {
+  if (!project || project.userId !== userId) {
     return NextResponse.json({ error: "无权访问该项目" }, { status: 403 });
   }
 
-  return user;
+  return { id: userId, name: null, email: null };
 }
 
 // ─── Contributor Auth ────────────────────────────────────────────────

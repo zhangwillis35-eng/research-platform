@@ -8,15 +8,26 @@ export default async function ProjectOverview({
 }) {
   const { id } = await params;
 
-  // Fetch real stats from database
-  const [paperCount, selectedCount, ideaCount, nodeCount, uploadedCount] =
-    await Promise.all([
-      prisma.paper.count({ where: { projectId: id } }),
-      prisma.paper.count({ where: { projectId: id, isSelected: true } }),
-      prisma.researchIdea.count({ where: { projectId: id } }),
-      prisma.graphNode.count({ where: { projectId: id } }),
-      prisma.paper.count({ where: { projectId: id, fullText: { not: null } } }),
-    ]);
+  // Fetch all stats in a single SQL round-trip
+  const [counts] = await prisma.$queryRaw<
+    Array<{
+      paper_count: bigint;
+      uploaded_count: bigint;
+      idea_count: bigint;
+      node_count: bigint;
+    }>
+  >`
+    SELECT
+      (SELECT COUNT(*) FROM "Paper" WHERE "projectId" = ${id}) AS paper_count,
+      (SELECT COUNT(*) FROM "Paper" WHERE "projectId" = ${id} AND "fullText" IS NOT NULL) AS uploaded_count,
+      (SELECT COUNT(*) FROM "ResearchIdea" WHERE "projectId" = ${id}) AS idea_count,
+      (SELECT COUNT(*) FROM "GraphNode" WHERE "projectId" = ${id}) AS node_count
+  `;
+
+  const paperCount = Number(counts?.paper_count ?? 0);
+  const uploadedCount = Number(counts?.uploaded_count ?? 0);
+  const ideaCount = Number(counts?.idea_count ?? 0);
+  const nodeCount = Number(counts?.node_count ?? 0);
 
   const stats = [
     { label: "文献总数", value: paperCount, color: "text-teal" },

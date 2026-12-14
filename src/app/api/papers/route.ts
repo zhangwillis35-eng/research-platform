@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireProjectAccess } from "@/lib/auth";
+import { requireAuth, requireProjectAccess } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 
 // GET /api/papers?projectId=xxx&source=catalog|weekly|fulltext
@@ -12,7 +12,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "projectId required" }, { status: 400 });
   }
 
-  const auth = await requireProjectAccess(projectId);
+  const auth = await requireAuth();
   if (auth instanceof NextResponse) return auth;
 
   // Build filter
@@ -36,21 +36,32 @@ export async function GET(request: Request) {
     where.folder = { contains: "AI 前沿" };
   }
 
-  // Exclude pdfData and fullText from list queries (too large for JSON transport)
-  // fullText is only needed when doing analysis — fetched separately via paper detail endpoint
-  const selectFullText = source === "fulltext"; // fulltext source needs it for analysis
-  const papers = await prisma.paper.findMany({
-    where,
-    orderBy: { citationCount: "desc" },
-    omit: { pdfData: true, ...(!selectFullText ? { fullText: true } : {}) },
-  });
+  // Exclude pdfData, rawMetadata, and fullText from list queries (too large for JSON transport)
+  // Run ownership check + papers + fullText-presence check ALL IN PARALLEL (1 DB round-trip instead of 4)
+  const selectFullText = source === "fulltext";
+  const [project, papers, papersWithText] = await Promise.all([
+    prisma.researchProject.findUnique({
+      where: { id: projectId },
+      select: { userId: true },
+    }),
+    prisma.paper.findMany({
+      where,
+      orderBy: { citationCount: "desc" },
+      omit: { pdfData: true, rawMetadata: true, ...(!selectFullText ? { fullText: true } : {}) },
+    }),
+    !selectFullText
+      ? prisma.paper.findMany({
+          where: { projectId, fullText: { not: null } },
+          select: { id: true },
+        })
+      : Promise.resolve([] as { id: string }[]),
+  ]);
 
-  // Batch-check which papers have fullText (single query, no content transferred)
+  if (!project || project.userId !== auth.id) {
+    return NextResponse.json({ error: "无权访问该项目" }, { status: 403 });
+  }
+
   if (!selectFullText && papers.length > 0) {
-    const papersWithText = await prisma.paper.findMany({
-      where: { projectId, fullText: { not: null } },
-      select: { id: true },
-    });
     const hasTextSet = new Set(papersWithText.map((p) => p.id));
     const enriched = papers.map((p) => ({
       ...p,
