@@ -203,8 +203,11 @@ export default function ConceptualModelPage() {
         try {
           const { callStormAPI } = await import("@/lib/storm-client");
           const stormData = await callStormAPI({
-            action: "analyze", topic: "概念模型变量关系",
-            papers: papers.map((p) => ({ title: p.title, abstract: p.abstract })),
+            action: "analyze", mode: "variables", topic: "概念模型变量关系",
+            papers: papers.map((p) => ({
+              title: p.title, abstract: p.abstract, year: p.year, venue: p.venue,
+              fullText: p.fullText?.slice(0, 8000),
+            })),
           }, signal);
           if (stormData.combined) engineInsights = "\n\n[STORM 分析结果]\n" + stormData.combined;
         } catch (err) {

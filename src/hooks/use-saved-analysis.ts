@@ -2,7 +2,18 @@
 
 import { useState, useEffect, useCallback, useRef } from "react";
 
-type AnalysisType = "graph" | "ideas" | "theories" | "model" | "review";
+type AnalysisType =
+  | "graph"
+  | "ideas"
+  | "theories"
+  | "model"
+  | "review"
+  | "review-enhance"
+  | "proposal"
+  | "translate"
+  | "papers-analysis"
+  | "references"
+  | "cases-ideas";
 
 /**
  * Hook to persist analysis results to the database.
@@ -56,5 +67,16 @@ export function useSavedAnalysis<T>(projectId: string, type: AnalysisType) {
     [projectId, type]
   );
 
-  return { savedData, savedAt, saving, loaded, save };
+  const clear = useCallback(async () => {
+    lastSaveRef.current = "";
+    try {
+      await fetch(`/api/projects/${projectId}/analysis?type=${type}`, {
+        method: "DELETE",
+      });
+      setSavedData(null);
+      setSavedAt(null);
+    } catch { /* silent */ }
+  }, [projectId, type]);
+
+  return { savedData, savedAt, saving, loaded, save, clear };
 }

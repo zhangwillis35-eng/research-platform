@@ -117,7 +117,10 @@ export default function IdeasGeneratePage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (ideasLoaded && savedIdeas && ideas.length === 0) {
-      if (savedIdeas.ideas) setIdeas(savedIdeas.ideas as any);
+      if (savedIdeas.ideas) {
+        setIdeas(savedIdeas.ideas as any);
+        if (savedIdeas.ideas.length > 0) setPhase("done");
+      }
       if (savedIdeas.dimensions) setDimensions(savedIdeas.dimensions as any);
     }
   }, [ideasLoaded, savedIdeas]);
@@ -160,8 +163,11 @@ export default function IdeasGeneratePage() {
       try {
         const { callStormAPI } = await import("@/lib/storm-client");
         const stormData = await callStormAPI({
-          action: "analyze", topic: "研究想法生成",
-          papers: activePapers.map((p) => ({ title: p.title, abstract: p.abstract })),
+          action: "analyze", mode: "gaps", topic: "研究想法生成",
+          papers: activePapers.map((p) => ({
+            title: p.title, abstract: p.abstract, year: p.year, venue: p.venue,
+            fullText: p.fullText?.slice(0, 8000),
+          })),
         }, signal);
         if (stormData.combined) engineContext = stormData.combined;
       } catch (err) {

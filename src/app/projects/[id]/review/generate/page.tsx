@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { usePersistedState } from "@/hooks/use-persisted-state";
+import { useSavedAnalysis } from "@/hooks/use-saved-analysis";
 import { useThrottledStream } from "@/hooks/use-throttled-stream";
 import { useParams } from "next/navigation";
 import Link from "next/link";
@@ -75,8 +76,38 @@ export default function ReviewGeneratePage() {
 
   const reviewStream = useThrottledStream(setReviewText);
 
+  const {
+    savedData: savedReview,
+    savedAt: reviewSavedAt,
+    save: saveReview,
+    loaded: reviewLoaded,
+  } = useSavedAnalysis<{
+    topic: string;
+    outline: ReviewOutline | null;
+    reviewText: string;
+    analysisEngine?: AnalysisEngine;
+    wordCountMin?: number;
+    wordCountMax?: number;
+  }>(projectId, "review");
+
   // Transient state
   const [phase, setPhase] = useState<Phase>("idle");
+
+  // Restore saved review from DB on mount
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!reviewLoaded || !savedReview) return;
+    if (!reviewText && !outline) {
+      if (savedReview.topic) setTopic(savedReview.topic);
+      if (savedReview.outline) setOutline(savedReview.outline);
+      if (savedReview.reviewText) setReviewText(savedReview.reviewText);
+      if (savedReview.analysisEngine) setAnalysisEngine(savedReview.analysisEngine);
+      if (savedReview.wordCountMin) setWordCountMin(savedReview.wordCountMin);
+      if (savedReview.wordCountMax) setWordCountMax(savedReview.wordCountMax);
+      if (savedReview.reviewText) setPhase("done");
+      else if (savedReview.outline) setPhase("outline-review");
+    }
+  }, [reviewLoaded, savedReview]);
   const [papersLoading, setPapersLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [crossFeatureBanner, setCrossFeatureBanner] = useState<string | null>(null);
@@ -175,6 +206,7 @@ export default function ReviewGeneratePage() {
 
       if (reader) {
         let buffer = "";
+        let latestOutline: ReviewOutline | null = null;
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -186,10 +218,14 @@ export default function ReviewGeneratePage() {
             try {
               const data = JSON.parse(line.slice(6));
               if (data.type === "outline") {
+                latestOutline = data.outline;
                 setOutline(data.outline);
               } else if (data.type === "done") {
                 // Outline phase complete — move to review phase
                 setPhase("outline-review");
+                if (latestOutline) {
+                  saveReview({ topic, outline: latestOutline, reviewText: "", analysisEngine, wordCountMin, wordCountMax });
+                }
               } else if (data.type === "error") {
                 throw new Error(data.error);
               }
@@ -263,6 +299,10 @@ export default function ReviewGeneratePage() {
               } else if (data.type === "done") {
                 reviewStream.flush();
                 setPhase("done");
+                const finalText = reviewStream.getText();
+                if (finalText) {
+                  saveReview({ topic, outline, reviewText: finalText, analysisEngine, wordCountMin, wordCountMax });
+                }
               } else if (data.type === "error") {
                 throw new Error(data.error);
               }
@@ -389,6 +429,11 @@ Return the modified outline as JSON only.`;
             STORM 式多视角综述 · 自动大纲 · 流式撰写
           </p>
         </div>
+        {reviewSavedAt && (
+          <span className="text-[10px] text-muted-foreground">
+            已保存 {new Date(reviewSavedAt).toLocaleString("zh-CN")}
+          </span>
+        )}
         <AnalysisEngineSelect value={analysisEngine} onChange={setAnalysisEngine} />
         <AIProviderSelect value={provider} onChange={setProvider} />
       </div>

@@ -89,23 +89,28 @@ Format requirements:
     });
 
     const encoder = new TextEncoder();
+    let keepalive: ReturnType<typeof setInterval> | null = null;
     const readable = new ReadableStream({
       async start(controller) {
-          const keepalive = setInterval(() => {
-            try { controller.enqueue(encoder.encode(`: keepalive
-
-`)); } catch { /* closed */ }
-          }, 10000);
+        keepalive = setInterval(() => {
+          try { controller.enqueue(encoder.encode(`: keepalive\n\n`)); } catch { /* closed */ }
+        }, 10000);
         try {
           for await (const chunk of batchStream(stream, 30)) {
             controller.enqueue(encoder.encode(`data: ${JSON.stringify({ text: chunk })}\n\n`));
           }
           controller.enqueue(encoder.encode(`data: ${JSON.stringify({ done: true })}\n\n`));
         } catch (err) {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: String(err) })}\n\n`));
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: String(err) })}\n\n`));
+          } catch { /* closed */ }
+        } finally {
+          if (keepalive) { clearInterval(keepalive); keepalive = null; }
+          try { controller.close(); } catch { /* closed */ }
         }
-        clearInterval(keepalive);
-        controller.close();
+      },
+      cancel() {
+        if (keepalive) { clearInterval(keepalive); keepalive = null; }
       },
     });
 

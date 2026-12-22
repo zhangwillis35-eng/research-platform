@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useParams } from "next/navigation";
 import { usePersistedState } from "@/hooks/use-persisted-state";
+import { useSavedAnalysis } from "@/hooks/use-saved-analysis";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -55,6 +56,50 @@ export default function PapersPage() {
   const [assumptions, setAssumptions] = usePersistedState<string | null>(NS, "assumptions", null);
   const [assumptionsOpen, setAssumptionsOpen] = usePersistedState<boolean>(NS, "assumptionsOpen", false);
   const [notebookConfigured, setNotebookConfigured] = useState(false);
+
+  // DB persistence for overview + field analysis
+  const {
+    savedData: savedPapersAnalysis,
+    savedAt: papersAnalysisSavedAt,
+    save: savePapersAnalysis,
+    loaded: papersAnalysisLoaded,
+  } = useSavedAnalysis<{
+    overview?: string | null;
+    fieldTakeaways?: string | null;
+    assumptions?: string | null;
+    fieldEngine?: AnalysisEngine;
+  }>(projectId, "papers-analysis");
+
+  const analysisStateRef = useRef<{
+    overview: string | null;
+    fieldTakeaways: string | null;
+    assumptions: string | null;
+    fieldEngine: AnalysisEngine;
+  }>({ overview: null, fieldTakeaways: null, assumptions: null, fieldEngine: "builtin" });
+
+  useEffect(() => {
+    analysisStateRef.current = { overview, fieldTakeaways, assumptions, fieldEngine };
+  }, [overview, fieldTakeaways, assumptions, fieldEngine]);
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!papersAnalysisLoaded || !savedPapersAnalysis) return;
+    if (savedPapersAnalysis.overview && !overview) {
+      setOverview(savedPapersAnalysis.overview);
+      setOverviewOpen(true);
+    }
+    if (savedPapersAnalysis.fieldTakeaways && !fieldTakeaways) {
+      setFieldTakeaways(savedPapersAnalysis.fieldTakeaways);
+      setFieldTakeawaysOpen(true);
+    }
+    if (savedPapersAnalysis.assumptions && !assumptions) {
+      setAssumptions(savedPapersAnalysis.assumptions);
+      setAssumptionsOpen(true);
+    }
+    if (savedPapersAnalysis.fieldEngine) {
+      setFieldEngine(savedPapersAnalysis.fieldEngine);
+    }
+  }, [papersAnalysisLoaded, savedPapersAnalysis]);
 
   // Transient state
   const [loading, setLoading] = useState(true);
@@ -179,6 +224,13 @@ export default function PapersPage() {
           } catch { /* skip */ }
         }
       }
+      if (text.trim()) {
+        savePapersAnalysis({
+          ...analysisStateRef.current,
+          fieldTakeaways: text,
+          fieldEngine,
+        });
+      }
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
         setFieldTakeaways("生成失败: " + String(err));
@@ -231,6 +283,13 @@ export default function PapersPage() {
             }
           } catch { /* skip */ }
         }
+      }
+      if (text.trim()) {
+        savePapersAnalysis({
+          ...analysisStateRef.current,
+          assumptions: text,
+          fieldEngine,
+        });
       }
     } catch (err) {
       if ((err as Error).name !== "AbortError") {
@@ -446,6 +505,12 @@ export default function PapersPage() {
         }
         if (rafId !== null) cancelAnimationFrame(rafId);
         flushOverview();
+        if (text.trim()) {
+          savePapersAnalysis({
+            ...analysisStateRef.current,
+            overview: text,
+          });
+        }
       }
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
@@ -1044,6 +1109,11 @@ export default function PapersPage() {
             <div className="flex items-center gap-3">
               <h3 className="text-sm font-medium">领域分析</h3>
               <span className="text-[10px] text-muted-foreground">{fullTextPapers.length} 篇全文可用</span>
+              {papersAnalysisSavedAt && (
+                <span className="text-[10px] text-muted-foreground">
+                  已保存 {new Date(papersAnalysisSavedAt).toLocaleString("zh-CN")}
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <AnalysisEngineSelect value={fieldEngine} onChange={setFieldEngine} notebookConfigured={notebookConfigured} />

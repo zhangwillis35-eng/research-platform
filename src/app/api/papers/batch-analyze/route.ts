@@ -122,10 +122,11 @@ export async function POST(request: Request) {
   setAIContext(auth.id, "/api/papers/batch-analyze");
 
   const body = await request.json();
-  const { paperIds, provider, concurrency } = body as {
+  const { paperIds, provider, concurrency, force = false } = body as {
     paperIds?: string[];
     provider?: AIProvider;
     concurrency?: number;
+    force?: boolean;
   };
 
   if (!paperIds?.length) {
@@ -139,7 +140,7 @@ export async function POST(request: Request) {
   const poolSize = Math.min(concurrency ?? DEFAULT_CONCURRENCY, MAX_CONCURRENCY);
 
   const papers = await prisma.paper.findMany({
-    where: { id: { in: paperIds }, aiAnalysis: null },
+    where: force ? { id: { in: paperIds } } : { id: { in: paperIds }, aiAnalysis: null },
     select: {
       id: true,
       title: true,
@@ -150,6 +151,7 @@ export async function POST(request: Request) {
       citationCount: true,
       doi: true,
       openAccessPdf: true,
+      fullText: true,
     },
   });
 
@@ -181,13 +183,14 @@ export async function POST(request: Request) {
         try { controller.close(); } catch { /* already closed */ }
       }
 
-      // Phase 1: Enrich incomplete abstracts from OpenAlex (parallel, fast)
+      // Phase 1: Enrich incomplete abstracts from OpenAlex (skip papers that already have local fullText)
       const needAbstract = papers.filter(
         (p) =>
-          !p.abstract ||
-          p.abstract.length < 200 ||
-          p.abstract.includes("...") ||
-          p.abstract.includes("\u2026")
+          (!p.fullText || p.fullText.length <= 300) &&
+          (!p.abstract ||
+            p.abstract.length < 200 ||
+            p.abstract.includes("...") ||
+            p.abstract.includes("\u2026"))
       );
 
       if (needAbstract.length > 0) {
@@ -233,20 +236,38 @@ export async function POST(request: Request) {
         return;
       }
 
-      // Phase 2: Fetch full text for ALL papers (20 concurrent)
-      send({
-        type: "status",
-        message: `获取 ${papers.length} 篇论文全文中 (${FULLTEXT_CONCURRENCY} 并发)...`,
-      });
+      // Phase 2: Use already-stored DB fullText first; only fetch external full text for papers missing it
+      const fullTextMap = new Map<string, { text: string; source: string }>();
+      const needExternalFullText: typeof papers = [];
+      for (const p of papers) {
+        const key = p.doi || p.title;
+        if (p.fullText && p.fullText.length > 300) {
+          fullTextMap.set(key, { text: p.fullText, source: "uploaded-pdf" });
+        } else {
+          needExternalFullText.push(p);
+        }
+      }
 
-      const fullTextMap = await batchFetchFullText(
-        papers.map((p) => ({
-          doi: p.doi ?? undefined,
-          openAccessPdf: p.openAccessPdf ?? undefined,
-          title: p.title,
-        })),
-        FULLTEXT_CONCURRENCY
-      );
+      if (needExternalFullText.length > 0) {
+        send({
+          type: "status",
+          message: `获取 ${needExternalFullText.length} 篇论文全文中 (${FULLTEXT_CONCURRENCY} 并发)...`,
+        });
+
+        const fetchedMap = await batchFetchFullText(
+          needExternalFullText.map((p) => ({
+            doi: p.doi ?? undefined,
+            openAccessPdf: p.openAccessPdf ?? undefined,
+            title: p.title,
+          })),
+          FULLTEXT_CONCURRENCY
+        );
+        for (const [k, v] of fetchedMap.entries()) {
+          if (v.text && v.text.length > 300) {
+            fullTextMap.set(k, { text: v.text, source: v.source });
+          }
+        }
+      }
 
       // Client disconnected during full-text fetch — stop before LLM calls
       if (request.signal.aborted) {

@@ -227,9 +227,11 @@ def run_analysis(topic: str, papers: list, mode: str, api_key: str):
     """Run STORM-style analysis using litellm with DeepSeek."""
     import litellm
 
-    # Build paper context with full text
+    # Build paper context with full text (scale per-paper budget to include up to 50 papers)
+    selected_papers = papers[:50]
+    per_paper_chars = min(8000, max(3000, 180000 // max(len(selected_papers), 1)))
     paper_texts = []
-    for i, p in enumerate(papers[:30]):
+    for i, p in enumerate(selected_papers):
         text = f"[{i+1}] {p.get('title', 'Unknown')}"
         if p.get('year'):
             text += f" ({p['year']})"
@@ -241,8 +243,7 @@ def run_analysis(topic: str, papers: list, mode: str, api_key: str):
             )
             text += f"\nAuthors: {authors}"
         if p.get('fullText'):
-            # Use full text (up to 8000 chars per paper for deep analysis)
-            text += f"\n\n{p['fullText'][:8000]}"
+            text += f"\n\n{p['fullText'][:per_paper_chars]}"
         elif p.get('abstract'):
             text += f"\nAbstract: {p['abstract']}"
         paper_texts.append(text)

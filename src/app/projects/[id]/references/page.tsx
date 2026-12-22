@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { usePersistedState } from "@/hooks/use-persisted-state";
+import { useSavedAnalysis } from "@/hooks/use-saved-analysis";
 import { toast } from "@/components/toast";
 
 type CitationStyle = "apa" | "mla" | "chicago" | "gb-t-7714" | "bibtex";
@@ -39,6 +40,23 @@ export default function ReferencesPage() {
   const [generating, setGenerating] = useState(false);
   const [selectedIds, setSelectedIds] = usePersistedState<Set<string>>(NS, "selectedIds", new Set());
   const [copied, setCopied] = useState(false);
+
+  const {
+    savedData: savedRefs,
+    savedAt: refsSavedAt,
+    save: saveRefs,
+    loaded: refsLoaded,
+  } = useSavedAnalysis<{ style: CitationStyle; citations: string[] }>(projectId, "references");
+
+  // Restore saved citations from DB on mount
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!refsLoaded || !savedRefs) return;
+    if (citations.length === 0 && savedRefs.citations?.length > 0) {
+      if (savedRefs.style) setStyle(savedRefs.style);
+      setCitations(savedRefs.citations);
+    }
+  }, [refsLoaded, savedRefs]);
 
   // Load all catalog papers (not weekly)
   useEffect(() => {
@@ -77,7 +95,9 @@ export default function ReferencesPage() {
 
       if (res.ok) {
         const data = await res.json();
-        setCitations(data.citations ?? []);
+        const list = data.citations ?? [];
+        setCitations(list);
+        if (list.length > 0) saveRefs({ style, citations: list });
       } else {
         toast.error("生成参考文献失败，请稍后重试");
       }
@@ -118,13 +138,20 @@ export default function ReferencesPage() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div>
-        <h1 className="font-heading text-2xl font-bold">
-          参考文献
-        </h1>
-        <p className="text-muted-foreground mt-1 text-sm">
-          从文献目录批量生成各类格式的参考文献列表
-        </p>
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="font-heading text-2xl font-bold">
+            参考文献
+          </h1>
+          <p className="text-muted-foreground mt-1 text-sm">
+            从文献目录批量生成各类格式的参考文献列表
+          </p>
+        </div>
+        {refsSavedAt && (
+          <span className="text-[10px] text-muted-foreground">
+            已保存 {new Date(refsSavedAt).toLocaleString("zh-CN")}
+          </span>
+        )}
       </div>
 
       {/* Controls */}

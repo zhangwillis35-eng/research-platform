@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useParams } from "next/navigation";
 import { usePersistedState } from "@/hooks/use-persisted-state";
+import { useSavedAnalysis } from "@/hooks/use-saved-analysis";
 import { useThrottledStream } from "@/hooks/use-throttled-stream";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
@@ -50,6 +51,30 @@ export default function ProposalPage() {
   const [ideas, setIdeas] = usePersistedState<string>(NS, "ideas", "");
 
   const proposalStream = useThrottledStream(setProposalText);
+
+  const {
+    savedData: savedProposal,
+    savedAt: proposalSavedAt,
+    save: saveProposal,
+    loaded: proposalLoaded,
+  } = useSavedAnalysis<{
+    topic: string;
+    ideas: string;
+    proposalText: string;
+    analysisEngine?: AnalysisEngine;
+  }>(projectId, "proposal");
+
+  // Restore saved proposal from DB on mount
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!proposalLoaded || !savedProposal) return;
+    if (!proposalText && savedProposal.proposalText) {
+      if (savedProposal.topic) setTopic(savedProposal.topic);
+      if (savedProposal.ideas) setIdeas(savedProposal.ideas);
+      setProposalText(savedProposal.proposalText);
+      if (savedProposal.analysisEngine) setAnalysisEngine(savedProposal.analysisEngine);
+    }
+  }, [proposalLoaded, savedProposal]);
 
   // Transient
   const [papersLoading, setPapersLoading] = useState(true);
@@ -147,6 +172,10 @@ export default function ProposalPage() {
         }
       }
       proposalStream.flush();
+      const finalProposal = proposalStream.getText();
+      if (finalProposal) {
+        saveProposal({ topic, ideas, proposalText: finalProposal, analysisEngine });
+      }
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") { setLoading(false); setLoadingPhase(""); return; }
       setProposalText(`生成失败: ${String(err)}`);
@@ -216,6 +245,11 @@ export default function ProposalPage() {
             基于文献库 · AI 辅助生成结构化研究计划书
           </p>
         </div>
+        {proposalSavedAt && (
+          <span className="text-[10px] text-muted-foreground">
+            已保存 {new Date(proposalSavedAt).toLocaleString("zh-CN")}
+          </span>
+        )}
         <AnalysisEngineSelect value={analysisEngine} onChange={setAnalysisEngine} />
         <AIProviderSelect value={aiProvider} onChange={setAiProvider} />
       </div>

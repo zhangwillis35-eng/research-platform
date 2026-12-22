@@ -3,6 +3,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { useParams } from "next/navigation";
 import { usePersistedState } from "@/hooks/use-persisted-state";
+import { useSavedAnalysis } from "@/hooks/use-saved-analysis";
 import { useAbort } from "@/hooks/use-abort";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -151,6 +152,35 @@ export default function TranslatePage() {
   const pdfBytesRef = useRef<ArrayBuffer | null>(null); // raw PDF for image extraction
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [elapsed, setElapsed] = useState(0);
+
+  const {
+    savedData: savedTranslate,
+    savedAt: translateSavedAt,
+    save: saveTranslate,
+    loaded: translateLoaded,
+  } = useSavedAnalysis<{
+    paperTitle: string;
+    paperFileName: string;
+    paperCharCount: number;
+    translatedText: string;
+    terms: AcademicTerm[];
+    analysis: PaperAnalysis | null;
+  }>(projectId, "translate");
+
+  // Restore saved translation from DB on mount
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!translateLoaded || !savedTranslate) return;
+    if (!translatedText && savedTranslate.translatedText) {
+      if (savedTranslate.paperTitle) setPaperTitle(savedTranslate.paperTitle);
+      if (savedTranslate.paperFileName) setPaperFileName(savedTranslate.paperFileName);
+      if (savedTranslate.paperCharCount) setPaperCharCount(savedTranslate.paperCharCount);
+      setTranslatedText(savedTranslate.translatedText);
+      if (savedTranslate.terms) setTerms(savedTranslate.terms);
+      if (savedTranslate.analysis) setAnalysis(savedTranslate.analysis);
+      setPhase("done");
+    }
+  }, [translateLoaded, savedTranslate]);
 
   // Timer: update outputChars + elapsed every second while translating
   useEffect(() => {
@@ -301,7 +331,18 @@ export default function TranslatePage() {
               }));
             } else if (event.phase === "done") {
               stream.flush();
-              startBackgroundTasks(paperTitle, paperTextRef.current, stream.getText());
+              const finalTranslated = stream.getText();
+              if (finalTranslated) {
+                saveTranslate({
+                  paperTitle,
+                  paperFileName,
+                  paperCharCount,
+                  translatedText: finalTranslated,
+                  terms: [],
+                  analysis: null,
+                });
+              }
+              startBackgroundTasks(paperTitle, paperTextRef.current, finalTranslated);
             } else if (event.phase === "error") {
               console.error("[translate] stream error:", event.error);
               toast.error(`翻译出错：${String(event.error ?? "未知错误").slice(0, 80)}`);
@@ -322,7 +363,7 @@ export default function TranslatePage() {
 
   // ─── Background tasks (terms + analysis + image extraction) ────────────
 
-  async function startBackgroundTasks(title: string, paperText: string, _finalText: string) {
+  async function startBackgroundTasks(title: string, paperText: string, finalText: string) {
     // Extract PDF images in parallel (send raw PDF bytes to server)
     if (pdfBytesRef.current) {
       setFiguresLoading(true);
@@ -340,6 +381,9 @@ export default function TranslatePage() {
         .finally(() => setFiguresLoading(false));
     }
 
+    let extractedTerms: AcademicTerm[] = [];
+    let extractedAnalysis: PaperAnalysis | null = null;
+
     // Extract terms
     setPhase("extracting-terms");
     try {
@@ -355,7 +399,8 @@ export default function TranslatePage() {
       });
       if (r.ok) {
         const d = await r.json();
-        setTerms(d.terms ?? []);
+        extractedTerms = d.terms ?? [];
+        setTerms(extractedTerms);
       }
     } catch {
       // non-critical
@@ -376,10 +421,22 @@ export default function TranslatePage() {
       });
       if (r.ok) {
         const d = await r.json();
-        setAnalysis(d.analysis ?? null);
+        extractedAnalysis = d.analysis ?? null;
+        setAnalysis(extractedAnalysis);
       }
     } catch {
       // non-critical
+    }
+
+    if (finalText) {
+      saveTranslate({
+        paperTitle: title,
+        paperFileName,
+        paperCharCount,
+        translatedText: finalText,
+        terms: extractedTerms,
+        analysis: extractedAnalysis,
+      });
     }
 
     setPhase("done");
@@ -433,7 +490,14 @@ export default function TranslatePage() {
             上传英文 PDF → 中文翻译，含关键词核验与论文分析
           </p>
         </div>
-        <AIProviderSelect value={provider} onChange={setProvider} />
+        <div className="flex items-center gap-2">
+          {translateSavedAt && (
+            <span className="text-[10px] text-muted-foreground">
+              已保存 {new Date(translateSavedAt).toLocaleString("zh-CN")}
+            </span>
+          )}
+          <AIProviderSelect value={provider} onChange={setProvider} />
+        </div>
       </div>
 
       {/* PDF upload area */}

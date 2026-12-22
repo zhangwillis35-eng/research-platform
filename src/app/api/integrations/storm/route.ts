@@ -40,9 +40,10 @@ export async function POST(request: Request) {
 
       // SSE stream with keepalive — STORM subprocess runs 30-120s
       const encoder = new TextEncoder();
+      let keepalive: ReturnType<typeof setInterval> | null = null;
       const readable = new ReadableStream({
         async start(controller) {
-          const keepalive = setInterval(() => {
+          keepalive = setInterval(() => {
             try { controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "ping" })}\n\n`)); } catch { /* closed */ }
           }, 5000);
 
@@ -57,12 +58,18 @@ export async function POST(request: Request) {
               `data: ${JSON.stringify({ type: "result", ...result })}\n\n`
             ));
           } catch (err) {
-            controller.enqueue(encoder.encode(
-              `data: ${JSON.stringify({ type: "error", error: String(err) })}\n\n`
-            ));
+            try {
+              controller.enqueue(encoder.encode(
+                `data: ${JSON.stringify({ type: "error", error: String(err) })}\n\n`
+              ));
+            } catch { /* closed */ }
+          } finally {
+            if (keepalive) { clearInterval(keepalive); keepalive = null; }
+            try { controller.close(); } catch { /* closed */ }
           }
-          clearInterval(keepalive);
-          controller.close();
+        },
+        cancel() {
+          if (keepalive) { clearInterval(keepalive); keepalive = null; }
         },
       });
 

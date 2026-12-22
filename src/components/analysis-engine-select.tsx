@@ -64,7 +64,7 @@ export function AnalysisEngineSelect({
       </div>
       <Select value={value} onValueChange={(v) => v && onChange(v as AnalysisEngine)} open={open} onOpenChange={setOpen}>
         <SelectTrigger className="w-[160px]">
-          <SelectValue placeholder="选择分析引擎" />
+          <SelectValue placeholder="选择分析引擎">{current.name}</SelectValue>
         </SelectTrigger>
         <SelectContent>
           {engines.map((e) => (

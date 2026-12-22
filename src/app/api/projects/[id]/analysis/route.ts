@@ -2,7 +2,20 @@ import { NextResponse } from "next/server";
 import { requireProjectAccess } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 
-const VALID_TYPES = ["graph", "ideas", "theories", "model", "review", "chat"] as const;
+const VALID_TYPES = [
+  "graph",
+  "ideas",
+  "theories",
+  "model",
+  "review",
+  "review-enhance",
+  "proposal",
+  "translate",
+  "papers-analysis",
+  "references",
+  "cases-ideas",
+  "chat",
+] as const;
 type AnalysisType = (typeof VALID_TYPES)[number];
 
 function analysisKey(type: AnalysisType): string {

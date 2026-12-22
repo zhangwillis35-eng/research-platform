@@ -88,12 +88,13 @@ export default function TheoriesIntegratePage() {
   const [crossFeatureBanner, setCrossFeatureBanner] = useState<string | null>(null);
   const xAbort = useAbort();
 
-  const { savedData: savedTheories, savedAt: theoriesSavedAt, save: saveTheories, loaded: theoriesLoaded } = useSavedAnalysis<{ theories: any[]; connections: any[]; framework: any }>(projectId, "theories");
+  const { savedData: savedTheories, savedAt: theoriesSavedAt, save: saveTheories, loaded: theoriesLoaded } = useSavedAnalysis<{ topic?: string; theories: any[]; connections: any[]; framework: any }>(projectId, "theories");
 
   // Restore saved data on mount
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (theoriesLoaded && savedTheories && theories.length === 0) {
+      if (savedTheories.topic && !topic) setTopic(savedTheories.topic);
       if (savedTheories.theories) setTheories(savedTheories.theories as any);
       if (savedTheories.connections) setConnections(savedTheories.connections as any);
       if (savedTheories.framework) setFramework(savedTheories.framework as any);
@@ -140,8 +141,11 @@ export default function TheoriesIntegratePage() {
         try {
           const { callStormAPI } = await import("@/lib/storm-client");
           const stormData = await callStormAPI({
-            action: "analyze", topic: topic || "理论框架分析",
-            papers: activePapers.map((p) => ({ title: p.title, abstract: p.abstract })),
+            action: "analyze", mode: "theories", topic: topic || "理论框架分析",
+            papers: activePapers.map((p) => ({
+              title: p.title, abstract: p.abstract, year: p.year, venue: p.venue,
+              fullText: p.fullText?.slice(0, 8000),
+            })),
           }, signal);
           if (stormData.combined) stormContext = stormData.combined;
         } catch (err) {
@@ -175,7 +179,7 @@ export default function TheoriesIntegratePage() {
       setTheories(data.theories ?? []);
       setConnections(data.connections ?? []);
       setFramework(data.framework ?? null);
-      saveTheories({ theories: data.theories ?? [], connections: data.connections ?? [], framework: data.framework ?? null });
+      saveTheories({ topic: topic || "基于文献库的理论整合", theories: data.theories ?? [], connections: data.connections ?? [], framework: data.framework ?? null });
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") { setLoading(false); return; }
       setError(String(err));

@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useParams } from "next/navigation";
 import { usePersistedState } from "@/hooks/use-persisted-state";
+import { useSavedAnalysis } from "@/hooks/use-saved-analysis";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -183,6 +184,30 @@ export default function CasesPage() {
   const [genError, setGenError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
+  const {
+    savedData: savedCasesIdeas,
+    save: saveCasesIdeas,
+    loaded: casesIdeasLoaded,
+  } = useSavedAnalysis<{
+    researchTopic: string;
+    selectedIds: string[];
+    dimensions: Dimensions | null;
+    ideas: GeneratedIdea[];
+  }>(projectId, "cases-ideas");
+
+  // Restore saved case-based ideas from DB on mount
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!casesIdeasLoaded || !savedCasesIdeas) return;
+    if (ideas.length === 0 && savedCasesIdeas.ideas?.length > 0) {
+      if (savedCasesIdeas.researchTopic) setResearchTopic(savedCasesIdeas.researchTopic);
+      if (savedCasesIdeas.selectedIds?.length) setSelected(new Set(savedCasesIdeas.selectedIds));
+      if (savedCasesIdeas.dimensions) setDimensions(savedCasesIdeas.dimensions);
+      setIdeas(savedCasesIdeas.ideas);
+      setGenPhase("done");
+    }
+  }, [casesIdeasLoaded, savedCasesIdeas]);
+
   // Detail panel — only the case ID is persisted; the full object (long
   // anonymizedContent) is re-derived from the fetched list after hydration
   const [activeCaseId, setActiveCaseId] = usePersistedState<string | null>(NS, "activeCaseId", null);
@@ -343,6 +368,8 @@ export default function CasesPage() {
       const reader = res.body?.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let finalDimensions: Dimensions | null = null;
+      let finalIdeas: GeneratedIdea[] = [];
 
       if (reader) {
         while (true) {
@@ -356,10 +383,17 @@ export default function CasesPage() {
             try {
               const event = JSON.parse(line.slice(6));
               if (event.phase === "ideas") {
+                finalDimensions = event.dimensions;
+                finalIdeas = event.ideas;
                 setDimensions(event.dimensions);
                 setIdeas(event.ideas);
                 setGenPhase("reviewing");
               } else if (event.phase === "review") {
+                finalIdeas = finalIdeas.map((idea) =>
+                  idea.id === event.ideaId
+                    ? { ...idea, peerReview: event.review }
+                    : idea,
+                );
                 setIdeas((prev) =>
                   prev.map((idea) =>
                     idea.id === event.ideaId
@@ -369,6 +403,14 @@ export default function CasesPage() {
                 );
               } else if (event.phase === "done") {
                 setGenPhase("done");
+                if (finalIdeas.length > 0) {
+                  saveCasesIdeas({
+                    researchTopic: researchTopic.trim(),
+                    selectedIds: Array.from(selected),
+                    dimensions: finalDimensions,
+                    ideas: finalIdeas,
+                  });
+                }
               } else if (event.phase === "error") {
                 throw new Error(event.error);
               }

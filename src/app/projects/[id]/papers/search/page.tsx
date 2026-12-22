@@ -66,7 +66,16 @@ export default function PaperSearchPage() {
   const [searchOverview, setSearchOverview] = usePersistedState<string | null>(NS, "searchOverview", null);
   const [searchHistory, setSearchHistory] = usePersistedState<SearchHistoryItem[]>(NS, "searchHistory", []);
   // Each search record gets its own chat — keyed by search ID
-  const [activeSearchId, setActiveSearchId] = usePersistedState<string>(NS, "activeSearchId", "default");
+  const [activeSearchId, setActiveSearchIdRaw] = usePersistedState<string>(NS, "activeSearchId", "default");
+  const activeSearchIdRef = useRef(activeSearchId);
+  activeSearchIdRef.current = activeSearchId;
+  const setActiveSearchId = useCallback(
+    (id: string) => {
+      activeSearchIdRef.current = id;
+      setActiveSearchIdRaw(id);
+    },
+    [setActiveSearchIdRaw]
+  );
   const [allChats, setAllChats] = usePersistedState<
     Record<string, Array<{ role: "user" | "assistant"; content: string; thinking?: string }>>
   >(NS, "allChats", {});
@@ -74,12 +83,13 @@ export default function PaperSearchPage() {
   const setChatMessages = useCallback(
     (v: Array<{ role: "user" | "assistant"; content: string; thinking?: string }> | ((prev: Array<{ role: "user" | "assistant"; content: string; thinking?: string }>) => Array<{ role: "user" | "assistant"; content: string; thinking?: string }>)) => {
       setAllChats(prev => {
-        const old = prev[activeSearchId] ?? [];
+        const key = activeSearchIdRef.current;
+        const old = prev[key] ?? [];
         const next = typeof v === "function" ? v(old) : v;
-        return { ...prev, [activeSearchId]: next };
+        return { ...prev, [key]: next };
       });
     },
-    [activeSearchId, setAllChats]
+    [setAllChats]
   );
   const [chatOpen, setChatOpen] = usePersistedState<boolean>(NS, "chatOpen", false);
   const [historyCollapsed, setHistoryCollapsed] = usePersistedState<boolean>(NS, "historyCollapsed", false);
@@ -119,12 +129,12 @@ export default function PaperSearchPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Load analysis history from DB on mount
+  // Load analysis history from DB on mount (uses __search_analysis:* to avoid collision with __analysis:*)
   useEffect(() => {
     const types = ["variables", "review", "ideas"] as const;
     Promise.all(
       types.map(t =>
-        fetch(`/api/chat-history?projectId=${projectId}&query=${encodeURIComponent(`__analysis:${t}`)}`)
+        fetch(`/api/chat-history?projectId=${projectId}&query=${encodeURIComponent(`__search_analysis:${t}`)}`)
           .then(r => r.json())
           .catch(() => ({ messages: [] }))
       )
@@ -132,8 +142,9 @@ export default function PaperSearchPage() {
       const records: AnalysisRecord[] = [];
       results.forEach((data, i) => {
         const t = types[i];
-        for (const m of data.messages ?? []) {
-          if (m.role === "record") {
+        if (!Array.isArray(data.messages)) return;
+        for (const m of data.messages) {
+          if (m && m.role === "record") {
             records.push({ type: t, content: m.content, timestamp: m.timestamp, paperCount: m.paperCount ?? 0 });
           }
         }
@@ -400,13 +411,37 @@ export default function PaperSearchPage() {
     document.addEventListener("mouseup", handleMouseUp);
   }, []);
 
-  // Load search history from DB on mount
+  // Load search history from DB on mount; auto-restore latest record if current view is empty
+  const autoRestoredRef = useRef(false);
   useEffect(() => {
+    let cancelled = false;
     fetch(`/api/search-history?projectId=${projectId}`)
       .then((r) => r.json())
-      .then((d) => setSearchHistory(d.history ?? []))
+      .then((d) => {
+        if (cancelled) return;
+        const list: SearchHistoryItem[] = d.history ?? [];
+        setSearchHistory(list);
+        // Wait briefly for usePersistedState idle hydration before deciding to auto-load latest search
+        if (list.length > 0 && !autoRestoredRef.current) {
+          setTimeout(() => {
+            if (cancelled || autoRestoredRef.current) return;
+            const hasSessionPapers = (() => {
+              try {
+                const raw = sessionStorage.getItem(`sf:${NS}::papers`);
+                return raw && raw !== "[]" && raw.length > 4;
+              } catch { return false; }
+            })();
+            const mgrState = searchManager.getState();
+            if (!hasSessionPapers && mgrState.status !== "searching") {
+              autoRestoredRef.current = true;
+              handleSelectHistory(list[0]);
+            }
+          }, 150);
+        }
+      })
       .catch(() => {});
-
+    return () => { cancelled = true; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
   // Load chat history when query changes (after a search)
@@ -426,14 +461,18 @@ export default function PaperSearchPage() {
 
   // Save chat history to DB (debounced)
   const saveChatTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
-  function saveChatHistory(messages: Array<{ role: string; content: string; thinking?: string }>) {
-    if (!query || messages.length === 0) return;
+  function saveChatHistory(
+    messages: Array<{ role: string; content: string; thinking?: string }>,
+    queryOverride?: string,
+  ) {
+    const q = queryOverride ?? query;
+    if (!q || messages.length === 0) return;
     clearTimeout(saveChatTimeout.current);
     saveChatTimeout.current = setTimeout(() => {
       fetch("/api/chat-history", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, query, messages, provider: aiProvider }),
+        body: JSON.stringify({ projectId, query: q, messages, provider: aiProvider }),
       }).catch(() => {});
     }, 500);
   }
@@ -759,7 +798,7 @@ ${fullTextContext}` : ""}`;
       return updated;
     });
 
-    // Generate AI overview — clear old messages first, only one attempt per search
+    // Generate AI overview (SSE stream) — stream into chat and save to DB when complete
     if (data.papers?.length > 0) {
       setChatMessages(prev => [
         ...prev.filter(m =>
@@ -768,47 +807,98 @@ ${fullTextContext}` : ""}`;
         ),
         { role: "assistant", content: "正在深度分析检索结果..." },
       ]);
-      fetch("/api/papers/overview", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          query: searchQuery,
-          papers: data.papers.slice(0, 30).map((p: Paper) => ({
-            title: p.title,
-            authors: p.authors.slice(0, 5).map((a: Author) => a.name),
-            year: p.year, venue: p.venue, abstract: p.abstract,
-            citationCount: p.citationCount,
-            relevanceScore: p.relevanceScore,
-            rankings: p.journalRanking?.badges,
-          })),
-          provider: aiProvider,
-        }),
-      })
-        .then((r) => r.json())
-        .then((d) => {
-          if (d.overview) {
+      (async () => {
+        try {
+          const r = await fetch("/api/papers/overview", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              query: searchQuery,
+              papers: data.papers.slice(0, 30).map((p: Paper) => ({
+                title: p.title,
+                authors: p.authors.slice(0, 5).map((a: Author) => a.name),
+                year: p.year, venue: p.venue, abstract: p.abstract,
+                citationCount: p.citationCount,
+                relevanceScore: p.relevanceScore,
+                rankings: p.journalRanking?.badges,
+              })),
+              provider: aiProvider,
+            }),
+          });
+          if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
+          const ct = r.headers.get("content-type") ?? "";
+          let fullOverview = "";
+          if (ct.includes("application/json")) {
+            const d = await r.json();
+            fullOverview = d.overview ?? "";
+          } else {
+            const reader = r.body.getReader();
+            const decoder = new TextDecoder();
+            let buf = "";
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              buf += decoder.decode(value, { stream: true });
+              const lines = buf.split("\n");
+              buf = lines.pop() ?? "";
+              for (const line of lines) {
+                if (!line.startsWith("data: ")) continue;
+                try {
+                  const d = JSON.parse(line.slice(6));
+                  if (d.text) {
+                    fullOverview += d.text;
+                    const snap = fullOverview;
+                    setChatMessages(prev => {
+                      const updated = [...prev];
+                      const idx = updated.findLastIndex(
+                        m => m.role === "assistant" && (m.content === "正在深度分析检索结果..." || m.content.startsWith(snap.slice(0, Math.min(20, snap.length - d.text.length))))
+                      );
+                      if (idx >= 0) updated[idx] = { role: "assistant", content: snap };
+                      else updated.push({ role: "assistant", content: snap });
+                      return updated;
+                    });
+                  }
+                } catch { /* skip */ }
+              }
+            }
+          }
+          if (fullOverview) {
+            setSearchOverview(fullOverview);
             setChatMessages(prev => {
               const updated = [...prev];
               const idx = updated.findLastIndex(m => m.content === "正在深度分析检索结果...");
-              if (idx >= 0) updated[idx] = { role: "assistant", content: d.overview, thinking: d.thinking };
-              else updated.push({ role: "assistant", content: d.overview, thinking: d.thinking });
+              if (idx >= 0) updated[idx] = { role: "assistant", content: fullOverview };
+              else if (updated[updated.length - 1]?.role === "assistant") {
+                updated[updated.length - 1] = { role: "assistant", content: fullOverview };
+              } else {
+                updated.push({ role: "assistant", content: fullOverview });
+              }
+              saveChatHistory(updated, searchQuery);
               return updated;
             });
+          } else {
+            setChatMessages(prev => {
+              const filtered = prev.filter(m => m.content !== "正在深度分析检索结果...");
+              saveChatHistory(filtered, searchQuery);
+              return filtered;
+            });
           }
-        })
-        .catch(() => {
-          // Silently remove the placeholder instead of showing error repeatedly
-          setChatMessages(prev =>
-            prev.filter(m => m.content !== "正在深度分析检索结果...")
-          );
-        });
+        } catch {
+          setChatMessages(prev => {
+            const filtered = prev.filter(m => m.content !== "正在深度分析检索结果...");
+            saveChatHistory(filtered, searchQuery);
+            return filtered;
+          });
+        }
+      })();
     }
 
     // Save search history + assign unique chat ID
     const newSearchId = `s-${Date.now()}`;
+    const prevKey = activeSearchIdRef.current;
     // Migrate current chat from temp ID to the new one
     setAllChats(prev => {
-      const msgs = prev[activeSearchId] ?? [];
+      const msgs = prev[prevKey] ?? [];
       return { ...prev, [newSearchId]: msgs };
     });
     setActiveSearchId(newSearchId);
@@ -921,17 +1011,19 @@ ${fullTextContext}` : ""}`;
 
   async function saveAnalysisRecord(type: "variables" | "review" | "ideas", content: string, paperCount: number) {
     const newMsg = { role: "record", content, timestamp: new Date().toISOString(), paperCount, type };
+    const key = `__search_analysis:${type}`;
     try {
-      const res = await fetch(`/api/chat-history?projectId=${projectId}&query=${encodeURIComponent(`__analysis:${type}`)}`);
+      const res = await fetch(`/api/chat-history?projectId=${projectId}&query=${encodeURIComponent(key)}`);
       const data = await res.json();
-      const messages = [...(data.messages ?? []), newMsg];
+      const prev = Array.isArray(data.messages) ? data.messages : [];
+      const messages = [...prev, newMsg];
       await fetch("/api/chat-history", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, query: `__analysis:${type}`, messages }),
+        body: JSON.stringify({ projectId, query: key, messages }),
       });
       const record: AnalysisRecord = { type, content, timestamp: newMsg.timestamp, paperCount };
-      setAnalysisHistory(prev => [record, ...prev]);
+      setAnalysisHistory(prevList => [record, ...prevList]);
     } catch {
       toast.error("分析记录保存失败");
     }

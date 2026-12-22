@@ -232,6 +232,7 @@ export default function GraphPage() {
             topic: activePapers[0]?.title?.slice(0, 50) ?? "research topic",
             papers: activePapers.map((p) => ({
               title: p.title, abstract: p.abstract, year: p.year, venue: p.venue,
+              fullText: p.fullText?.slice(0, 8000),
             })),
           }, signal);
           if (stormData.article) externalContext = stormData.article;

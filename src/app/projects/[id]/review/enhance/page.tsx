@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { usePersistedState } from "@/hooks/use-persisted-state";
+import { useSavedAnalysis } from "@/hooks/use-saved-analysis";
 import { useAbort } from "@/hooks/use-abort";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -99,11 +100,85 @@ export default function ReviewEnhancePage() {
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatRound = useRef(0);
 
-  // Restore phase from persisted data
+  const {
+    savedData: savedEnhance,
+    savedAt: enhanceSavedAt,
+    save: saveEnhance,
+    clear: clearEnhance,
+    loaded: enhanceLoaded,
+  } = useSavedAnalysis<{
+    draftText: string;
+    draftAnalysis: DraftAnalysis | null;
+    gapAnalysis: GapAnalysis | null;
+    revisionPlan: RevisionPlan | null;
+    enhancedReview: string;
+    basket: BasketItem[];
+    chatMessages: ChatMessage[];
+    engine?: AnalysisEngine;
+    wordCountMin?: number;
+    wordCountMax?: number;
+  }>(projectId, "review-enhance");
+
+  const enhanceStateRef = useRef({
+    draftText,
+    draftAnalysis,
+    gapAnalysis,
+    revisionPlan,
+    enhancedReview,
+    basket,
+    chatMessages,
+    engine,
+    wordCountMin,
+    wordCountMax,
+  });
+
+  useEffect(() => {
+    enhanceStateRef.current = {
+      draftText,
+      draftAnalysis,
+      gapAnalysis,
+      revisionPlan,
+      enhancedReview,
+      basket,
+      chatMessages,
+      engine,
+      wordCountMin,
+      wordCountMax,
+    };
+  }, [draftText, draftAnalysis, gapAnalysis, revisionPlan, enhancedReview, basket, chatMessages, engine, wordCountMin, wordCountMax]);
+
+  // Restore phase from persisted sessionStorage data
   useEffect(() => {
     if (enhancedReview) setPhase("done");
     else if (revisionPlan || gapAnalysis || draftAnalysis || draftText) setPhase("user-review");
   }, []);
+
+  // Restore saved enhance state from DB on mount
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!enhanceLoaded || !savedEnhance) return;
+    if (!draftText && !enhancedReview) {
+      if (savedEnhance.draftText) setDraftText(savedEnhance.draftText);
+      if (savedEnhance.draftAnalysis) {
+        setDraftAnalysis(savedEnhance.draftAnalysis);
+        if (savedEnhance.draftAnalysis.keywords) {
+          setSelectedKeywords(new Set(savedEnhance.draftAnalysis.keywords));
+        }
+      }
+      if (savedEnhance.gapAnalysis) setGapAnalysis(savedEnhance.gapAnalysis);
+      if (savedEnhance.revisionPlan) setRevisionPlan(savedEnhance.revisionPlan);
+      if (savedEnhance.enhancedReview) setEnhancedReview(savedEnhance.enhancedReview);
+      if (savedEnhance.basket) setBasket(savedEnhance.basket);
+      if (savedEnhance.chatMessages) setChatMessages(savedEnhance.chatMessages);
+      if (savedEnhance.engine) setEngine(savedEnhance.engine);
+      if (savedEnhance.wordCountMin) setWordCountMin(savedEnhance.wordCountMin);
+      if (savedEnhance.wordCountMax) setWordCountMax(savedEnhance.wordCountMax);
+      if (savedEnhance.enhancedReview) setPhase("done");
+      else if (savedEnhance.revisionPlan || savedEnhance.gapAnalysis || savedEnhance.draftAnalysis || savedEnhance.draftText) {
+        setPhase("user-review");
+      }
+    }
+  }, [enhanceLoaded, savedEnhance]);
 
   // Load library papers
   useEffect(() => {
@@ -177,6 +252,7 @@ export default function ReviewEnhancePage() {
       setDraftText(data.text);
       setStatusMsg(`已提取 ${data.charCount.toLocaleString()} 字`);
       setPhase("user-review");
+      saveEnhance({ ...enhanceStateRef.current, draftText: data.text });
     } catch (err) {
       setStatusMsg("上传失败: " + String(err));
       setPhase("idle");
@@ -207,6 +283,7 @@ export default function ReviewEnhancePage() {
           setSelectedKeywords(new Set(analysis.keywords));
           setPhase("user-review");
           setStatusMsg("");
+          saveEnhance({ ...enhanceStateRef.current, draftAnalysis: analysis });
         }
       });
     } catch (err) {
@@ -232,7 +309,13 @@ export default function ReviewEnhancePage() {
       });
       await processSSE(res, (evt) => {
         if (evt.type === "status") setStatusMsg(evt.message as string);
-        else if (evt.type === "gaps") { setGapAnalysis(evt.data as GapAnalysis); setPhase("user-review"); setStatusMsg(""); }
+        else if (evt.type === "gaps") {
+          const gaps = evt.data as GapAnalysis;
+          setGapAnalysis(gaps);
+          setPhase("user-review");
+          setStatusMsg("");
+          saveEnhance({ ...enhanceStateRef.current, gapAnalysis: gaps });
+        }
       });
     } catch (err) {
       if ((err as Error).name !== "AbortError") { setStatusMsg("检索失败: " + String(err)); setPhase("user-review"); }
@@ -275,12 +358,14 @@ export default function ReviewEnhancePage() {
           setBasketOpen(true); // Auto-expand basket so user sees the plan
           // Auto-add all non-keep items to basket
           const items = planToBasketItems(plan);
-          setBasket(prev => {
-            const existing = new Set(prev.map(b => b.id));
-            return [...prev, ...items.filter(i => !existing.has(i.id))];
-          });
+          const mergedBasket = (() => {
+            const existing = new Set(enhanceStateRef.current.basket.map(b => b.id));
+            return [...enhanceStateRef.current.basket, ...items.filter(i => !existing.has(i.id))];
+          })();
+          setBasket(mergedBasket);
           setPhase("user-review");
           setStatusMsg("");
+          saveEnhance({ ...enhanceStateRef.current, revisionPlan: plan, basket: mergedBasket });
         }
       });
     } catch (err) {
@@ -317,7 +402,11 @@ export default function ReviewEnhancePage() {
       await processSSE(res, (evt) => {
         if (evt.type === "status") setStatusMsg(evt.message as string);
         else if (evt.type === "text") { text += evt.text as string; setEnhancedReview(text); }
-        else if (evt.type === "done") { setPhase("done"); setStatusMsg(""); }
+        else if (evt.type === "done") {
+          setPhase("done");
+          setStatusMsg("");
+          if (text) saveEnhance({ ...enhanceStateRef.current, enhancedReview: text });
+        }
       });
     } catch (err) {
       if ((err as Error).name !== "AbortError") { setStatusMsg("改写失败: " + String(err)); if (enhancedReview) setPhase("done"); else setPhase("user-review"); }
@@ -339,6 +428,7 @@ export default function ReviewEnhancePage() {
     setDraftText(""); setDraftAnalysis(null); setGapAnalysis(null); setRevisionPlan(null);
     setEnhancedReview(""); setBasket([]); setChatMessages([]);
     setPhase("idle"); setStatusMsg("");
+    clearEnhance();
   }
 
   // ─── Chat: send + extract suggestions ──────────
@@ -567,6 +657,11 @@ Answer in Chinese. Be specific and actionable.`;
           <p className="text-muted-foreground mt-1 text-sm">上传 Word 初版 → AI 分析 → 勾选修改项到篮子 → 对话调整 → 执行优化 → 导出 Word</p>
         </div>
         <div className="flex items-center gap-2">
+          {enhanceSavedAt && (
+            <span className="text-[10px] text-muted-foreground">
+              已保存 {new Date(enhanceSavedAt).toLocaleString("zh-CN")}
+            </span>
+          )}
           <AnalysisEngineSelect value={engine} onChange={setEngine} />
           <AIProviderSelect value={provider} onChange={setProvider} />
         </div>
