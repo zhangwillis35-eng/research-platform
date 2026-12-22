@@ -43,12 +43,20 @@ export async function POST(request: Request) {
     }
 
     const encoder = new TextEncoder();
+    let keepalive: ReturnType<typeof setInterval> | undefined;
+    let closed = false;
     const readable = new ReadableStream({
       async start(controller) {
+        const enqueue = (payload: Record<string, unknown>) => {
+          if (closed) return;
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+          } catch {
+            closed = true;
+          }
+        };
         // Keepalive: prevent SSE timeout during long generation phases
-        const keepalive = setInterval(() => {
-          try { controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "ping" })}\n\n`)); } catch { /* closed */ }
-        }, 10000);
+        keepalive = setInterval(() => enqueue({ type: "ping" }), 10000);
 
         try {
           let outline: ReviewOutline;
@@ -56,64 +64,44 @@ export async function POST(request: Request) {
           if (providedOutline) {
             outline = providedOutline;
           } else {
-            controller.enqueue(
-              encoder.encode(
-                `data: ${JSON.stringify({ type: "phase", phase: "outline", message: "正在生成综述大纲..." })}\n\n`
-              )
-            );
+            enqueue({ type: "phase", phase: "outline", message: "正在生成综述大纲..." });
 
             outline = await generateOutline(
               { topic, papers, perspectives, provider, wordCount }
             );
           }
 
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({ type: "outline", outline })}\n\n`
-            )
-          );
+          enqueue({ type: "outline", outline });
 
           if (outlineOnly) {
-            controller.enqueue(
-              encoder.encode(
-                `data: ${JSON.stringify({ type: "done" })}\n\n`
-              )
-            );
-            clearInterval(keepalive);
-            controller.close();
+            enqueue({ type: "done" });
             return;
           }
 
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({ type: "phase", phase: "writing", message: "正在撰写综述..." })}\n\n`
-            )
-          );
+          enqueue({ type: "phase", phase: "writing", message: "正在撰写综述..." });
 
-          const stream = generateReviewStream(outline, papers, provider, wordCount, stormContext);
+          const stream = generateReviewStream(outline, papers, provider, wordCount, stormContext, (message) => {
+            enqueue({ type: "phase", phase: "writing", message });
+          });
           for await (const chunk of stream) {
-            controller.enqueue(
-              encoder.encode(
-                `data: ${JSON.stringify({ type: "text", text: chunk })}\n\n`
-              )
-            );
+            enqueue({ type: "text", text: chunk });
           }
 
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({ type: "done" })}\n\n`
-            )
-          );
+          enqueue({ type: "done" });
         } catch (err) {
           console.error("[review] Generation error:", err);
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({ type: "error", error: String(err) })}\n\n`
-            )
-          );
+          enqueue({ type: "error", error: String(err) });
+        } finally {
+          if (keepalive) clearInterval(keepalive);
+          if (!closed) {
+            closed = true;
+            try { controller.close(); } catch { /* already closed */ }
+          }
         }
-        clearInterval(keepalive);
-        controller.close();
+      },
+      cancel() {
+        closed = true;
+        if (keepalive) clearInterval(keepalive);
       },
     });
 

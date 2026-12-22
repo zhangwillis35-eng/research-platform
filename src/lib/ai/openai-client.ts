@@ -101,10 +101,11 @@ export async function* streamOpenAI(
 
   let fullText = "";
   const reader = res.body as unknown as AsyncIterable<Buffer | Uint8Array>;
+  const decoder = new TextDecoder("utf-8");
   let buffer = "";
 
   for await (const chunk of reader) {
-    buffer += typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
+    buffer += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
 

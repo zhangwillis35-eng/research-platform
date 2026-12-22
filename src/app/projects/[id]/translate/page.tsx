@@ -37,23 +37,51 @@ interface ExtractedFigure {
 
 // ─── pdf.js helpers (client-side text extraction) ──────────────────────────
 
+const PDFJS_MIRRORS = [
+  {
+    script: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js",
+    worker: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js",
+  },
+  {
+    script: "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js",
+    worker: "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js",
+  },
+];
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function ensurePdfJs(): Promise<any> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let lib: any = (window as any).pdfjsLib;
+  let activeWorker = PDFJS_MIRRORS[0].worker;
   if (!lib) {
-    await new Promise<void>((resolve) => {
-      const script = document.createElement("script");
-      script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
-      script.onload = () => resolve();
-      script.onerror = () => resolve();
-      document.head.appendChild(script);
-    });
-    lib = (window as any).pdfjsLib;
+    for (const mirror of PDFJS_MIRRORS) {
+      await new Promise<void>((resolve) => {
+        const script = document.createElement("script");
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          script.remove();
+          finish();
+        }, 8000);
+        script.src = mirror.script;
+        script.onload = finish;
+        script.onerror = finish;
+        document.head.appendChild(script);
+      });
+      lib = (window as any).pdfjsLib;
+      if (lib) {
+        activeWorker = mirror.worker;
+        break;
+      }
+    }
   }
-  if (lib?.GlobalWorkerOptions) {
-    lib.GlobalWorkerOptions.workerSrc =
-      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  if (lib?.GlobalWorkerOptions && !lib.GlobalWorkerOptions.workerSrc) {
+    lib.GlobalWorkerOptions.workerSrc = activeWorker;
   }
   return lib;
 }
@@ -157,10 +185,21 @@ export default function TranslatePage() {
 
     try {
       const pdfjsLib = await ensurePdfJs();
-      const [text, arrayBuffer] = await Promise.all([
+      let [text, arrayBuffer] = await Promise.all([
         extractTextFromPdf(file, pdfjsLib),
         file.arrayBuffer(),
       ]);
+
+      // Fallback to server-side unpdf extraction if CDN pdf.js failed or timed out
+      if (!text || text.trim().length < 100) {
+        const fd = new FormData();
+        fd.append("file", file);
+        const res = await fetch("/api/research/translate", { method: "POST", body: fd });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.text) text = data.text;
+        }
+      }
 
       if (!text || text.trim().length < 100) {
         alert("无法提取文本，可能是扫描版 PDF 或加密文档。");

@@ -19,8 +19,8 @@ export async function POST(request: Request) {
     );
   }
 
-  // Step 1: Fetch all graph nodes and edges for this project
-  const [nodes, edges] = await Promise.all([
+  // Step 1: Fetch graph nodes/edges from relational tables, falling back to saved analysis JSON
+  const [dbNodes, dbEdges] = await Promise.all([
     prisma.graphNode.findMany({
       where: { projectId },
       select: { id: true, label: true, nodeType: true, frequency: true },
@@ -31,15 +31,33 @@ export async function POST(request: Request) {
     }),
   ]);
 
-  if (nodes.length === 0) {
-    return NextResponse.json(
-      { error: "No knowledge graph data. Generate the graph first." },
-      { status: 404 },
-    );
-  }
+  let graphContext = "";
+  let nodeCount = dbNodes.length;
+  let edgeCount = dbEdges.length;
 
-  // Step 2: Build a structured context from graph data
-  const graphContext = buildGraphContext(nodes, edges);
+  if (dbNodes.length > 0) {
+    graphContext = buildGraphContext(dbNodes, dbEdges);
+  } else {
+    const saved = await prisma.chatHistory.findUnique({
+      where: { projectId_query: { projectId, query: "__analysis:graph" } },
+      select: { messages: true },
+    });
+    const payload = saved?.messages as {
+      nodes?: Array<{ id: string; type?: string; frequency?: number }>;
+      edges?: Array<{ source: string | { id: string }; target: string | { id: string }; type?: string; direction?: string; weight?: number; papers?: unknown[] }>;
+    } | null;
+    const savedNodes = Array.isArray(payload?.nodes) ? payload.nodes : [];
+    const savedEdges = Array.isArray(payload?.edges) ? payload.edges : [];
+    if (savedNodes.length === 0) {
+      return NextResponse.json(
+        { error: "No knowledge graph data. Generate the graph first." },
+        { status: 404 },
+      );
+    }
+    nodeCount = savedNodes.length;
+    edgeCount = savedEdges.length;
+    graphContext = buildSavedGraphContext(savedNodes, savedEdges);
+  }
 
   // Step 3: Use LLM to answer the question based on graph evidence
   const systemPrompt = `You are a management research expert. Answer the user's question based ONLY on the knowledge graph evidence provided below.
@@ -65,7 +83,7 @@ ${graphContext}`;
     async start(controller) {
       try {
         // Send graph stats immediately
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "stats", nodes: nodes.length, edges: edges.length })}\n\n`));
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "stats", nodes: nodeCount, edges: edgeCount })}\n\n`));
 
         const stream = streamAI({
           provider: provider as AIProvider,
@@ -157,6 +175,44 @@ function buildGraphContext(
     context += `- ${fromLabel} \u2192 ${toLabel} (${relLabel}, ${dir}, 权重: ${e.weight}, 支撑论文数: ${paperCount})\n`;
   }
 
+  return context;
+}
+
+function buildSavedGraphContext(
+  nodes: Array<{ id: string; type?: string; frequency?: number }>,
+  edges: Array<{ source: string | { id: string }; target: string | { id: string }; type?: string; direction?: string; weight?: number; papers?: unknown[] }>,
+): string {
+  const typeLabels: Record<string, string> = {
+    IV: "自变量",
+    DV: "因变量",
+    MEDIATOR: "中介变量",
+    MODERATOR: "调节变量",
+    CONTROL: "控制变量",
+  };
+  const byType: Record<string, string[]> = {};
+  for (const n of nodes) {
+    const t = n.type ?? "OTHER";
+    if (!byType[t]) byType[t] = [];
+    byType[t].push(`${n.id} (频率: ${n.frequency ?? 1})`);
+  }
+  let context = "## Variables\n";
+  for (const [type, vars] of Object.entries(byType)) {
+    context += `- ${typeLabels[type] ?? type}: ${vars.join(", ")}\n`;
+  }
+  const directionSymbols: Record<string, string> = {
+    positive: "+",
+    negative: "\u2212",
+    mixed: "\u00b1",
+    nonsignificant: "n.s.",
+  };
+  context += "\n## Relationships\n";
+  for (const e of edges) {
+    const src = typeof e.source === "string" ? e.source : e.source?.id ?? "";
+    const tgt = typeof e.target === "string" ? e.target : e.target?.id ?? "";
+    const dir = directionSymbols[e.direction ?? ""] ?? "?";
+    const paperCount = Array.isArray(e.papers) ? e.papers.length : 0;
+    context += `- ${src} \u2192 ${tgt} (${e.type ?? "DIRECT"}, ${dir}, 权重: ${e.weight ?? 1}, 支撑论文数: ${paperCount})\n`;
+  }
   return context;
 }
 

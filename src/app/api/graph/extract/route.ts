@@ -363,17 +363,25 @@ async function handleDirect(papers: Paper[], provider: AIProvider, externalConte
 /** Parallel sub-agent path for larger sets — SSE streaming with progress */
 async function handleParallel(papers: Paper[], provider: AIProvider, externalContext: string) {
   const encoder = new TextEncoder();
+  let keepalive: ReturnType<typeof setInterval> | undefined;
+  let closed = false;
 
   const stream = new ReadableStream({
     async start(controller) {
-          const keepalive = setInterval(() => {
-            try { controller.enqueue(encoder.encode(`: keepalive
-
-`)); } catch { /* closed */ }
-          }, 10000);
+      keepalive = setInterval(() => {
+        if (closed) return;
+        try { controller.enqueue(encoder.encode(`: keepalive\n\n`)); } catch { closed = true; }
+      }, 10000);
       function send(data: Record<string, unknown>) {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          closed = true;
+        }
       }
+
+      try {
 
       // Split papers into batches for parallel sub-agents
       const batches: { papers: Paper[]; offset: number }[] = [];
@@ -434,8 +442,6 @@ async function handleParallel(papers: Paper[], provider: AIProvider, externalCon
 
       if (subGraphs.length === 0) {
         send({ type: "error", message: "所有子代理提取失败" });
-        clearInterval(keepalive);
-        controller.close();
         return;
       }
 
@@ -506,7 +512,20 @@ async function handleParallel(papers: Paper[], provider: AIProvider, externalCon
           totalEdges: mergedGraph.edges.length,
         },
       });
-      controller.close();
+      } catch (err) {
+        console.error("[graph/extract] Parallel extraction error:", err);
+        send({ type: "error", message: String(err) });
+      } finally {
+        if (keepalive) clearInterval(keepalive);
+        if (!closed) {
+          closed = true;
+          try { controller.close(); } catch { /* already closed */ }
+        }
+      }
+    },
+    cancel() {
+      closed = true;
+      if (keepalive) clearInterval(keepalive);
     },
   });
 

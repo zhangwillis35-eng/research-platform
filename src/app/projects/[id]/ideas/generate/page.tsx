@@ -321,7 +321,7 @@ export default function IdeasGeneratePage() {
           {papers.length > 0 && (
             <div className="flex items-center gap-4 text-xs">
               <span className="text-muted-foreground ml-auto">
-                将分析 {activePapers.length} 篇文献（STORM 引擎）
+                将分析 {activePapers.length} 篇文献（{analysisEngine === "storm" ? "STORM 引擎" : "Built-in AI"}）
               </span>
             </div>
           )}

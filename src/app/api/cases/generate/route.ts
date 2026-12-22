@@ -48,8 +48,8 @@ export async function POST(request: Request) {
     );
   }
 
-  // Fetch knowledge graph context
-  const [graphNodes, graphEdges] = await Promise.all([
+  // Fetch knowledge graph context (relational tables, or fallback to saved analysis JSON)
+  const [graphNodes, graphEdges, savedGraph] = await Promise.all([
     prisma.graphNode.findMany({
       where: { projectId },
       orderBy: { frequency: "desc" },
@@ -67,6 +67,10 @@ export async function POST(request: Request) {
         direction: true,
         weight: true,
       },
+    }),
+    prisma.chatHistory.findUnique({
+      where: { projectId_query: { projectId, query: "__analysis:graph" } },
+      select: { messages: true },
     }),
   ]);
 
@@ -97,6 +101,29 @@ export async function POST(request: Request) {
       `\n\nKnowledge Graph Context:\n` +
       `Key constructs: ${nodeStr}\n` +
       `Key relationships: ${edgeStr}`;
+  } else {
+    const payload = savedGraph?.messages as {
+      nodes?: Array<{ id: string; type?: string; frequency?: number }>;
+      edges?: Array<{ source: string | { id: string }; target: string | { id: string }; type?: string; direction?: string; weight?: number }>;
+    } | null;
+    if (Array.isArray(payload?.nodes) && payload.nodes.length > 0) {
+      const topNodes = [...payload.nodes].sort((a, b) => (b.frequency ?? 0) - (a.frequency ?? 0)).slice(0, 15);
+      const topEdges = Array.isArray(payload.edges)
+        ? [...payload.edges].sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0)).slice(0, 15)
+        : [];
+      const nodeStr = topNodes.map((n) => `${n.id} (${n.type ?? "VAR"}, freq=${n.frequency ?? 1})`).join("; ");
+      const edgeStr = topEdges
+        .map((e) => {
+          const src = typeof e.source === "string" ? e.source : e.source?.id ?? "";
+          const tgt = typeof e.target === "string" ? e.target : e.target?.id ?? "";
+          return `${src} → ${tgt} [${e.type ?? "DIRECT"}, ${e.direction ?? "unspecified"}, w=${e.weight ?? 1}]`;
+        })
+        .join("; ");
+      graphContext =
+        `\n\nKnowledge Graph Context:\n` +
+        `Key constructs: ${nodeStr}\n` +
+        `Key relationships: ${edgeStr}`;
+    }
   }
 
   const theoryRef = buildFilteredTheoryReference(topic);

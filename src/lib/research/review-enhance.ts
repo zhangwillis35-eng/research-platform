@@ -466,8 +466,8 @@ export async function* rewriteReviewStream(
 
   const stream = streamAI({
     provider,
+    system: REWRITE_PROMPT,
     messages: [
-      { role: "system", content: REWRITE_PROMPT },
       {
         role: "user",
         content: `## Target Word Count: ${wordCount ? `${wordCount.min}-${wordCount.max}` : "8000-12000"}字\n\n## Overall Strategy:\n${revisionPlan.overallStrategy}\n\n## Revision Plan:\n${planContext}\n\n## Original Draft:\n${draftText}\n\n## Available Papers:\n${papersContext}`,
@@ -506,9 +506,9 @@ export async function* integratePapersStream(
 
   const stream = streamAI({
     provider,
+    system: INTEGRATE_PROMPT,
     noThinking: true,
     messages: [
-      { role: "system", content: INTEGRATE_PROMPT },
       {
         role: "user",
         content: `## Current Review:\n${existingReview}\n\n## New Papers to Integrate (${newPapers.length}):\n${papersContext}`,

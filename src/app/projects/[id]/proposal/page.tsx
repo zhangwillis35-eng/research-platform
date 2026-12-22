@@ -245,7 +245,7 @@ export default function ProposalPage() {
           {papers.length > 0 && (
             <div className="flex items-center gap-4 text-xs">
               <span className="text-muted-foreground ml-auto">
-                将引用 {activePapers.length} 篇文献（STORM 引擎）
+                将引用 {activePapers.length} 篇文献（{analysisEngine === "storm" ? "STORM 引擎" : "Built-in AI"}）
               </span>
             </div>
           )}

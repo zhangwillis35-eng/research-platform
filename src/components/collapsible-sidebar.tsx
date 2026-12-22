@@ -90,7 +90,7 @@ export function CollapsibleSidebar({ projectId }: { projectId: string }) {
         <nav className="flex items-center gap-0.5 overflow-x-auto scrollbar-none flex-1">
           {navItems.map((item) => {
             const fullHref = `/projects/${projectId}${item.href}`;
-            const isActive = item.href === ""
+            const isActive = item.href === "" || item.href === "/papers"
               ? pathname === fullHref
               : pathname.startsWith(fullHref);
 
@@ -99,7 +99,7 @@ export function CollapsibleSidebar({ projectId }: { projectId: string }) {
                 key={item.label}
                 href={fullHref}
                 prefetch={false}
-                className={`flex items-center gap-1.5 rounded-md text-xs whitespace-nowrap px-2.5 py-1.5 transition-colors duration-150 ${
+                className={`flex items-center gap-1 rounded-md text-xs whitespace-nowrap px-2 py-1.5 transition-colors duration-150 ${
                   isActive
                     ? "bg-primary/10 text-primary font-medium"
                     : "text-muted-foreground hover:text-foreground hover:bg-sidebar-accent"

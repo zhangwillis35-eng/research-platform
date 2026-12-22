@@ -76,7 +76,35 @@ function trackUsage(response: AIResponse) {
   }
 }
 
-export async function callAI(options: AIRequestOptions): Promise<AIResponse> {
+/**
+ * Normalize AIRequestOptions so any `{ role: "system" }` messages inside `messages`
+ * are promoted into `options.system` instead of being silently dropped by providers.
+ */
+function normalizeOptions(options: AIRequestOptions): AIRequestOptions {
+  const systemParts: string[] = [];
+  if (options.system) systemParts.push(options.system);
+  const nonSystemMessages: AIRequestOptions["messages"] = [];
+  let hadInlineSystem = false;
+
+  for (const m of options.messages) {
+    if (m.role === "system") {
+      hadInlineSystem = true;
+      if (m.content) systemParts.push(m.content);
+    } else {
+      nonSystemMessages.push(m);
+    }
+  }
+
+  if (!hadInlineSystem) return options;
+  return {
+    ...options,
+    system: systemParts.join("\n\n"),
+    messages: nonSystemMessages,
+  };
+}
+
+export async function callAI(rawOptions: AIRequestOptions): Promise<AIResponse> {
+  const options = normalizeOptions(rawOptions);
   let response: AIResponse;
   switch (options.provider) {
     case "claude":
@@ -109,8 +137,9 @@ export async function callAI(options: AIRequestOptions): Promise<AIResponse> {
 }
 
 export async function* streamAI(
-  options: AIRequestOptions
+  rawOptions: AIRequestOptions
 ): AsyncGenerator<string, AIResponse> {
+  const options = normalizeOptions(rawOptions);
   let gen: AsyncGenerator<string, AIResponse>;
   switch (options.provider) {
     case "claude":

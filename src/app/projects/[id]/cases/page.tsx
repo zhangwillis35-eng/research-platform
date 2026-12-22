@@ -902,7 +902,9 @@ export default function CasesPage() {
           }}
         >
           <SelectTrigger className="w-[140px]">
-            <SelectValue placeholder="全部分类" />
+            <SelectValue placeholder="全部分类">
+              {category ? categoryLabel(category) : "全部分类"}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
             {CATEGORIES.map((c) => (
@@ -924,7 +926,9 @@ export default function CasesPage() {
           }}
         >
           <SelectTrigger className="w-[140px]">
-            <SelectValue placeholder="全部场景" />
+            <SelectValue placeholder="全部场景">
+              {contextType ? contextLabel(contextType) : "全部场景"}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
             {CONTEXT_TYPES.map((c) => (

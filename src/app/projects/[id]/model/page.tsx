@@ -246,24 +246,24 @@ export default function ConceptualModelPage() {
 
       if (result?.variables && result?.hypotheses) {
         const typePositions: Record<string, { x: number; count: number }> = {
-          iv: { x: 50, count: 0 },
-          dv: { x: 550, count: 0 },
-          mediator: { x: 300, count: 0 },
-          moderator: { x: 300, count: 0 },
-          control: { x: 50, count: 0 },
+          iv: { x: 40, count: 0 },
+          mediator: { x: 340, count: 0 },
+          moderator: { x: 640, count: 0 },
+          dv: { x: 940, count: 0 },
+          control: { x: 40, count: 0 },
         };
 
+        const ivCount = result.variables.filter((v: { type: string }) => v.type === "iv").length;
         const newNodes: Node[] = result.variables.map(
           (v: { name: string; type: string }) => {
             const pos = typePositions[v.type] ?? typePositions.control;
-            const y = 80 + pos.count * 100;
+            const yOffset = v.type === "control" ? Math.max(ivCount, 1) * 110 + 40 : 0;
+            const y = 60 + yOffset + pos.count * 110;
             pos.count++;
-            // Offset moderators to the right
-            const x = v.type === "moderator" ? pos.x + 200 : pos.x;
             return {
               id: v.name,
               type: "variable",
-              position: { x, y },
+              position: { x: pos.x, y },
               data: { label: v.name, varType: v.type },
             };
           }

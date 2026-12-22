@@ -151,6 +151,7 @@ export async function* generateReviewStream(
   provider: AIProvider = "deepseek-fast",
   wordCount?: { min: number; max: number },
   stormContext?: string,
+  onStatus?: (message: string) => void,
 ): AsyncGenerator<string> {
   const totalTarget = wordCount ? Math.round((wordCount.min + wordCount.max) / 2) : 6000;
   const sectionCount = outline.sections.length || 1;
@@ -159,7 +160,7 @@ export async function* generateReviewStream(
   const perSectionTarget = Math.round(bodyTarget / sectionCount);
 
   // Generate all sections in parallel (single wave on DeepSeek-V4.1-Flash-1017)
-  yield `正在并行生成 ${sectionCount} 个章节...\n\n`;
+  onStatus?.(`正在并行生成 ${sectionCount} 个章节...`);
 
   const sectionTexts = new Array<string>(sectionCount).fill("");
   await concurrentPool(

@@ -40,13 +40,14 @@ export async function POST(request: Request) {
   }
 
   const encoder = new TextEncoder();
+  let keepalive: ReturnType<typeof setInterval> | undefined;
+  let closed = false;
   const readable = new ReadableStream({
     async start(controller) {
-          const keepalive = setInterval(() => {
-            try { controller.enqueue(encoder.encode(`: keepalive
-
-`)); } catch { /* closed */ }
-          }, 10000);
+      keepalive = setInterval(() => {
+        if (closed) return;
+        try { controller.enqueue(encoder.encode(`: keepalive\n\n`)); } catch { closed = true; }
+      }, 10000);
       try {
         for await (const event of runIdeaPipelineStream(
           papers,
@@ -54,21 +55,33 @@ export async function POST(request: Request) {
           withPeerReview,
           engineContext
         )) {
+          if (closed) break;
           controller.enqueue(
             encoder.encode(`data: ${JSON.stringify(event)}\n\n`)
           );
         }
-        clearInterval(keepalive);
-        controller.close();
       } catch (err) {
         console.error("[ideas] Pipeline error:", err);
-        controller.enqueue(
-          encoder.encode(
-            `data: ${JSON.stringify({ phase: "error", error: String(err) })}\n\n`
-          )
-        );
-        controller.close();
+        if (!closed) {
+          try {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({ phase: "error", error: String(err) })}\n\n`
+              )
+            );
+          } catch { /* closed */ }
+        }
+      } finally {
+        if (keepalive) clearInterval(keepalive);
+        if (!closed) {
+          closed = true;
+          try { controller.close(); } catch { /* already closed */ }
+        }
       }
+    },
+    cancel() {
+      closed = true;
+      if (keepalive) clearInterval(keepalive);
     },
   });
 

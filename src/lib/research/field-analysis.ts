@@ -88,12 +88,11 @@ export async function* streamFieldTakeaways(
   const papersContext = buildPapersContext(papers);
   const stream = streamAI({
     provider,
+    system: FIELD_TAKEAWAYS_PROMPT,
     messages: [
-      { role: "system", content: FIELD_TAKEAWAYS_PROMPT },
       { role: "user", content: `Papers (${papers.length} total):\n\n${papersContext}` },
     ],
     noThinking: true,
-
     temperature: 0.7,
     maxTokens: 8000,
   });
@@ -177,12 +176,11 @@ export async function* streamAssumptionsAnalysis(
   const papersContext = buildPapersContext(papers);
   const stream = streamAI({
     provider,
+    system: ASSUMPTIONS_PROMPT,
     messages: [
-      { role: "system", content: ASSUMPTIONS_PROMPT },
       { role: "user", content: `Papers (${papers.length} total):\n\n${papersContext}` },
     ],
     noThinking: true,
-
     temperature: 0.7,
     maxTokens: 8000,
   });

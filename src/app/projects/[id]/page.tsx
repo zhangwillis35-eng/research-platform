@@ -8,26 +8,43 @@ export default async function ProjectOverview({
 }) {
   const { id } = await params;
 
-  // Fetch all stats in a single SQL round-trip
-  const [counts] = await prisma.$queryRaw<
-    Array<{
-      paper_count: bigint;
-      uploaded_count: bigint;
-      idea_count: bigint;
-      node_count: bigint;
-    }>
-  >`
-    SELECT
-      (SELECT COUNT(*) FROM "Paper" WHERE "projectId" = ${id}) AS paper_count,
-      (SELECT COUNT(*) FROM "Paper" WHERE "projectId" = ${id} AND "fullText" IS NOT NULL) AS uploaded_count,
-      (SELECT COUNT(*) FROM "ResearchIdea" WHERE "projectId" = ${id}) AS idea_count,
-      (SELECT COUNT(*) FROM "GraphNode" WHERE "projectId" = ${id}) AS node_count
-  `;
+  // Fetch all stats in parallel (include saved analysis JSON where graph/ideas are persisted)
+  const [[counts], savedRecords] = await Promise.all([
+    prisma.$queryRaw<
+      Array<{
+        paper_count: bigint;
+        uploaded_count: bigint;
+        idea_count: bigint;
+        node_count: bigint;
+      }>
+    >`
+      SELECT
+        (SELECT COUNT(*) FROM "Paper" WHERE "projectId" = ${id}) AS paper_count,
+        (SELECT COUNT(*) FROM "Paper" WHERE "projectId" = ${id} AND "fullText" IS NOT NULL) AS uploaded_count,
+        (SELECT COUNT(*) FROM "ResearchIdea" WHERE "projectId" = ${id}) AS idea_count,
+        (SELECT COUNT(*) FROM "GraphNode" WHERE "projectId" = ${id}) AS node_count
+    `,
+    prisma.chatHistory.findMany({
+      where: { projectId: id, query: { in: ["__analysis:ideas", "__analysis:graph"] } },
+      select: { query: true, messages: true },
+    }),
+  ]);
+
+  let savedIdeaCount = 0;
+  let savedNodeCount = 0;
+  for (const rec of savedRecords) {
+    const payload = rec.messages as Record<string, unknown> | null;
+    if (rec.query === "__analysis:ideas" && Array.isArray(payload?.ideas)) {
+      savedIdeaCount = payload.ideas.length;
+    } else if (rec.query === "__analysis:graph" && Array.isArray(payload?.nodes)) {
+      savedNodeCount = payload.nodes.length;
+    }
+  }
 
   const paperCount = Number(counts?.paper_count ?? 0);
   const uploadedCount = Number(counts?.uploaded_count ?? 0);
-  const ideaCount = Number(counts?.idea_count ?? 0);
-  const nodeCount = Number(counts?.node_count ?? 0);
+  const ideaCount = Math.max(Number(counts?.idea_count ?? 0), savedIdeaCount);
+  const nodeCount = Math.max(Number(counts?.node_count ?? 0), savedNodeCount);
 
   const stats = [
     { label: "文献总数", value: paperCount, color: "text-teal" },
