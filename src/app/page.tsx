@@ -233,18 +233,16 @@ export default function HomePage() {
           </div>
         </section>
 
-        {/* ═══ Models strip ═══ */}
+        {/* ═══ Model strip ═══ */}
         <section className="bg-primary text-primary-foreground">
           <div className="max-w-6xl mx-auto px-6 py-12">
-            <p className="text-sm uppercase tracking-wide text-primary-foreground/60 mb-6">多模型自由切换</p>
-            <div className="grid sm:grid-cols-3 lg:grid-cols-6 gap-4">
+            <p className="text-sm uppercase tracking-wide text-primary-foreground/60 mb-6">核心 AI 驱动引擎</p>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-6">
               {[
-                { name: "DeepSeek V4.1", tag: "Flash-1017" },
-                { name: "GPT-4o", tag: "OpenAI" },
-                { name: "Claude 4", tag: "Anthropic" },
-                { name: "Gemini 3.x", tag: "Google" },
-                { name: "Qwen Plus", tag: "Alibaba" },
-                { name: "GLM-4", tag: "Zhipu" },
+                { name: "DeepSeek-V4.1-Flash-1017", tag: "统一默认引擎" },
+                { name: "高并发极速提取", tag: "文献评分与深度编码" },
+                { name: "多视角综述生成", tag: "长文本流式撰写" },
+                { name: "国内直连免代理", tag: "稳定低延迟响应" },
               ].map((m) => (
                 <div key={m.name} className="flex flex-col">
                   <span className="text-base font-medium">{m.name}</span>

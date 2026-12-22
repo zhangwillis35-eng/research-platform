@@ -1780,18 +1780,7 @@ Note journal rankings (UTD24/FT50/ABS4*). Use Chinese academic writing style.`,
                 </span>
               )}
               <Badge variant="secondary" className="text-xs ml-auto">
-                {
-                  ({
-                    "gemini-pro": "Gemini 3.1 Pro",
-                    gemini: "Gemini 2.5 Flash",
-                    "gemini-flash": "Gemini 2.5 Flash",
-                    chatgpt: "GPT-4o",
-                    deepseek: "DeepSeek-V4.1-Flash-1017",
-                    "deepseek-fast": "DeepSeek-V4.1-Flash-1017",
-                    "deepseek-pro": "DeepSeek-V4.1-Flash-1017",
-                    claude: "Claude Sonnet 4",
-                  } as Record<string, string>)[aiProvider]
-                }
+                DeepSeek-V4.1-Flash-1017
               </Badge>
             </CardTitle>
           </CardHeader>

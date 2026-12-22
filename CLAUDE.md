@@ -4,7 +4,7 @@
 
 - **Framework**: Next.js 16 (App Router, Turbopack), React 19, TypeScript 5
 - **Database**: PostgreSQL (Neon) via Prisma 7, schema at `prisma/schema.prisma`
-- **AI Providers**: DeepSeek-V4.1-Flash-1017 (default, API slug `deepseek-flash`, provider `deepseek-fast`), Gemini, Claude, GPT-4o — routed via `src/lib/ai/index.ts`
+- **AI Provider**: DeepSeek-V4.1-Flash-1017 only (API slug `deepseek-flash`, provider `deepseek-fast`) — routed via `src/lib/ai/index.ts`
 - **Analysis Engine**: Stanford STORM (built-in, `scripts/storm-bridge.py`) + NotebookLM (external MCP)
 - **Search Sources**: Google Scholar (Serper), Semantic Scholar, OpenAlex, arXiv, CORE
 - **State Persistence**: `usePersistedState` hook → sessionStorage (survives refresh)

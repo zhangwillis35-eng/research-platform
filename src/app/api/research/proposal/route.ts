@@ -66,7 +66,7 @@ export async function POST(request: Request) {
     setAIContext(auth.id, "/api/research/proposal");
 
     const body = await request.json();
-    const { topic, papers, ideas, provider = "gemini-pro" } = body as {
+    const { topic, papers, ideas, provider = "deepseek-fast" } = body as {
       topic: string;
       papers?: UnifiedPaper[];
       ideas?: string[];

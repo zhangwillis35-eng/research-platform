@@ -834,7 +834,7 @@ export default function GraphPage() {
               评估效应一致性和证据强度 → 生成领域全景报告
             </p>
             <p className="text-xs mt-4 text-muted-foreground/60">
-              推荐使用 Gemini 3.1 Pro 或 Claude Sonnet 4 以获得最佳分析深度
+              由 DeepSeek-V4.1-Flash-1017 驱动多子代理并行编码与领域全景综合
             </p>
           </CardContent>
         </Card>

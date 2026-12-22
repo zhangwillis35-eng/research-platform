@@ -1,31 +1,9 @@
 "use client";
 
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { useEffect } from "react";
+import type { AIProvider } from "@/lib/ai/types";
 
-export type AIProvider = "claude" | "gemini" | "gemini-pro" | "gemini-flash" | "deepseek" | "deepseek-fast" | "deepseek-pro" | "chatgpt" | "qwen" | "glm";
-
-const providers: {
-  id: AIProvider;
-  name: string;
-  tag: string;
-  tagColor: string;
-  disabled?: boolean;
-  note?: string;
-}[] = [
-  { id: "deepseek-fast", name: "DeepSeek-V4.1-Flash-1017", tag: "最快", tagColor: "text-blue-500" },
-  { id: "qwen", name: "通义千问 Qwen Plus", tag: "国产", tagColor: "text-orange-500" },
-  { id: "glm", name: "智谱 GLM-4 Plus", tag: "国产", tagColor: "text-purple-500" },
-  { id: "gemini-pro", name: "Gemini 2.5 Pro", tag: "暂停", tagColor: "text-gray-400", disabled: true, note: "需代理，暂未接入" },
-  { id: "gemini", name: "Gemini 2.0 Flash", tag: "暂停", tagColor: "text-gray-400", disabled: true, note: "需代理，暂未接入" },
-  { id: "chatgpt", name: "GPT-4o", tag: "暂停", tagColor: "text-gray-400", disabled: true },
-  { id: "claude", name: "Claude Sonnet 4", tag: "暂停", tagColor: "text-gray-400", disabled: true },
-];
+export type { AIProvider };
 
 export function AIProviderSelect({
   value,
@@ -34,25 +12,20 @@ export function AIProviderSelect({
   value: AIProvider;
   onChange: (value: AIProvider) => void;
 }) {
-  // If current value is a disabled provider (e.g. gemini), reset to deepseek-fast
-  const safeValue = providers.find((p) => p.id === value && !p.disabled) ? value : "deepseek-fast";
+  // Normalize any stale cached provider from previous sessions to deepseek-fast
+  useEffect(() => {
+    if (value !== "deepseek-fast" && value !== "deepseek" && value !== "deepseek-pro") {
+      onChange("deepseek-fast");
+    }
+  }, [value, onChange]);
 
   return (
-    <Select value={safeValue} onValueChange={(v) => v && onChange(v as AIProvider)}>
-      <SelectTrigger className="w-[240px]">
-        <SelectValue placeholder="选择 AI 模型" />
-      </SelectTrigger>
-      <SelectContent>
-        {providers.map((p) => (
-          <SelectItem key={p.id} value={p.id} disabled={p.disabled}>
-            <span className={`flex items-center gap-2 ${p.disabled ? "opacity-40" : ""}`}>
-              {p.name}
-              <span className={`text-xs ${p.tagColor}`}>{p.tag}</span>
-              {p.note && <span className="text-[10px] text-muted-foreground">{p.note}</span>}
-            </span>
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <div
+      className="inline-flex items-center gap-2 h-9 px-3 rounded-md border border-border bg-muted/30 text-xs text-foreground select-none shrink-0"
+      title="当前统一使用 DeepSeek-V4.1-Flash-1017 模型"
+    >
+      <span className="w-1.5 h-1.5 rounded-full bg-teal shrink-0" />
+      <span className="font-medium">DeepSeek-V4.1-Flash-1017</span>
+    </div>
   );
 }

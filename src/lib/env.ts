@@ -1,9 +1,8 @@
 /**
  * Explicit .env loader — forces .env values to override shell environment.
  *
- * Problem: Claude Code injects its own GEMINI_API_KEY into the shell,
- * which overrides the user's .env file. Next.js respects existing env vars
- * over .env, so the wrong key gets used.
+ * Next.js respects existing shell env vars over .env, which can cause stale
+ * shell variables to override project-specific keys in .env.
  *
  * Solution: Read .env file directly and parse it ourselves.
  */
@@ -49,7 +48,7 @@ export function getEnv(key: string): string | undefined {
   const fromFile = fileVars[key];
   const fromEnv = process.env[key];
 
-  if (key.includes("API_KEY") || key.includes("GEMINI")) {
+  if (key.includes("API_KEY")) {
     const filePrefix = fromFile ? fromFile.slice(0, 12) + "..." : "NONE";
     const envPrefix = fromEnv ? fromEnv.slice(0, 12) + "..." : "NONE";
     if (fromFile && fromEnv && fromFile !== fromEnv) {

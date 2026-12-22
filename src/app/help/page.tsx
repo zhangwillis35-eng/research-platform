@@ -45,7 +45,7 @@ export default function HelpPage() {
               {[
                 { name: "注册 / 登录", desc: "邮箱注册、邀请码验证、登录登出" },
                 { name: "文献检索", desc: "Semantic Scholar、OpenAlex、Google Scholar (Serper API)、arXiv、CORE、Web of Science" },
-                { name: "AI 对话与分析", desc: "DeepSeek、Claude、GPT-4o、Gemini 四大模型" },
+                { name: "AI 对话与分析", desc: "DeepSeek-V4.1-Flash-1017 统一引擎，高并发免代理" },
                 { name: "PDF 上传与存储", desc: "阿里云 OSS 存储，全文提取" },
                 { name: "文献综述生成", desc: "AI 结构化综述、主题分析" },
                 { name: "知识图谱", desc: "变量关系提取与可视化" },
@@ -110,8 +110,8 @@ export default function HelpPage() {
           <section className="rounded-lg border border-border/60 bg-muted/30 px-5 py-4">
             <h3 className="text-sm font-semibold mb-2">为什么大部分功能不受影响？</h3>
             <p className="text-sm text-muted-foreground leading-relaxed">
-              ScholarFlow 采用服务器端架构：所有 AI 模型调用、学术数据库检索、PDF 存取等操作均在香港服务器上完成，
-              用户浏览器只需与 ScholarFlow 服务器通信。因此，即使本地网络无法直接访问 Google、OpenAI 等服务，
+              ScholarFlow 采用服务器端架构：所有 AI 模型调用、学术数据库检索、PDF 存取等操作均在服务器上完成，
+              用户浏览器只需与 ScholarFlow 服务器通信。因此，即使本地网络无法直接访问海外学术检索服务，
               ScholarFlow 的核心功能仍可正常使用。
             </p>
           </section>

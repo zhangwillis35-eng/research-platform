@@ -18,7 +18,7 @@ const NOTICE_KEY = "sf-network-notice-dismissed";
 const fullyAvailable = [
   { name: "注册 / 登录", desc: "邮箱注册、邀请码验证、登录登出" },
   { name: "文献检索", desc: "Semantic Scholar、OpenAlex、Google Scholar、arXiv、CORE、Web of Science" },
-  { name: "AI 对话与分析", desc: "DeepSeek、Claude、GPT-4o、Gemini 四大模型" },
+  { name: "AI 对话与分析", desc: "DeepSeek-V4.1-Flash-1017 统一引擎，高并发免代理" },
   { name: "PDF 上传与存储", desc: "阿里云 OSS 存储，全文提取" },
   { name: "文献综述 / 知识图谱 / 研究想法", desc: "所有 AI 驱动的分析功能" },
   { name: "参考文献导出", desc: "APA / MLA / Chicago / BibTeX" },

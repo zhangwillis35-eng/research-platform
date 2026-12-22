@@ -154,7 +154,7 @@ export default async function ProjectOverview({
           <h2 className="font-heading text-lg font-semibold mb-4">网络兼容性</h2>
           <div className="rounded-lg border border-green-200/60 bg-green-50/30 px-4 py-3">
             <p className="text-sm text-green-700 font-medium mb-2">✓ 服务器部署在香港，所有外部服务均可直接访问</p>
-            <p className="text-xs text-muted-foreground">AI 模型（DeepSeek / GPT-4o / Gemini / Claude）、学术数据源（Google Scholar / PubMed / WoS）、全文获取（Europe PMC / Unpaywall）等全部正常可用，无需配置代理。</p>
+            <p className="text-xs text-muted-foreground">AI 模型（DeepSeek-V4.1-Flash-1017）、学术数据源（Google Scholar / PubMed / WoS）、全文获取（Europe PMC / Unpaywall）等全部正常可用，无需配置代理。</p>
           </div>
         </div>
       </div>
@@ -175,10 +175,7 @@ export default async function ProjectOverview({
             </h3>
             <div className="grid sm:grid-cols-2 gap-x-8 gap-y-1.5 pl-4">
               {([
-                { name: "DeepSeek-V4.1-Flash-1017", desc: "默认模型 (deepseek-flash)，高并发极速提取与深度分析", ok: true },
-                { name: "Google Gemini 3.x", desc: "Google 多模态模型", ok: true },
-                { name: "OpenAI GPT-4o", desc: "OpenAI 旗舰模型", ok: true },
-                { name: "Anthropic Claude Sonnet 4", desc: "结构化输出与长文本", ok: true },
+                { name: "DeepSeek-V4.1-Flash-1017", desc: "统一引擎 (deepseek-flash)，高并发极速提取与深度分析", ok: true },
               ] as const).map((m) => (
                 <div key={m.name} className="flex items-center gap-2 text-xs py-1">
                   <span className="shrink-0 w-4 text-center text-green-500">
