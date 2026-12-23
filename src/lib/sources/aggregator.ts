@@ -258,6 +258,7 @@ export async function enrichPapersBatch(papers: UnifiedPaper[]): Promise<Unified
 async function enrichAbstracts(needAbstract: UnifiedPaper[]): Promise<void> {
   if (needAbstract.length === 0) return;
 
+  const enrichDeadline = Date.now() + 6500;
   const s2ApiKey = getEnv("SEMANTIC_SCHOLAR_API_KEY");
 
   // Passes 1-3: CrossRef + Semantic Scholar + OpenAlex — ALL IN PARALLEL
@@ -408,20 +409,20 @@ async function enrichAbstracts(needAbstract: UnifiedPaper[]): Promise<void> {
   ]);
 
   // Pass 5: Full-text fetcher — last resort for papers STILL missing abstracts
-  // Uses 10+ strategies: Europe PMC, PubMed Central, CORE, Unpaywall, arXiv,
-  // publisher HTML, institutional proxy, Open Access Button, BASE, etc.
-  // Extracts abstract from full text when found.
-  const finalNeedAbstract = needAbstract
-    .filter((p) => !p.abstract || p.abstract.length < 100)
-    .slice(0, 8);
+  // Only run while within the enrichment time budget so abandoned fetchFullText
+  // workers don't keep firing background HTTP/GROBID requests after enrich returns.
+  const finalNeedAbstract =
+    Date.now() < enrichDeadline - 1500
+      ? needAbstract.filter((p) => !p.abstract || p.abstract.length < 100).slice(0, 6)
+      : [];
 
   if (finalNeedAbstract.length > 0) {
     // Run with concurrency limit to avoid overwhelming external services
     const queue = [...finalNeedAbstract];
-    const CONCURRENCY = 5;
+    const CONCURRENCY = 4;
 
     async function worker() {
-      while (queue.length > 0) {
+      while (queue.length > 0 && Date.now() < enrichDeadline) {
         const paper = queue.shift();
         if (!paper) break;
         try {

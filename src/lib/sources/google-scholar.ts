@@ -90,7 +90,8 @@ async function searchViaSerper(
   const deadline = Date.now() + 18_000;
 
   // Probe page 1 first to verify quota & check if results are sparse
-  const page1 = await fetchSerperPage(safeQuery, apiKey, NUM_PER_PAGE, 1, yearFrom, yearTo);
+  // Note: throws on Serper quota/auth failure so searchGoogleScholar falls back to SerpAPI
+  const page1 = await fetchSerperPage(safeQuery, apiKey, NUM_PER_PAGE, 1, yearFrom, yearTo, true);
   if (!page1 || page1.length === 0) return { papers: [], total: 0, source: "google_scholar" };
 
   const allPapers: UnifiedPaper[] = [...page1];
@@ -132,7 +133,8 @@ async function fetchSerperPage(
   num: number,
   pageNum: number,  // 1-indexed page number
   yearFrom?: number,
-  yearTo?: number
+  yearTo?: number,
+  throwOnQuotaError = false
 ): Promise<UnifiedPaper[] | null> {
   const body: Record<string, unknown> = { q, num };
   if (pageNum > 1) body.page = pageNum;
@@ -152,15 +154,35 @@ async function fetchSerperPage(
     { maxRetries: 1, baseDelayMs: 1000, timeoutMs: 8000, retryOn: [429, 503] }
   );
 
-  if (res.status === 403 || res.status === 429) {
-    markExhausted("serper");
+  if (res.status === 400 || res.status === 402 || res.status === 403 || res.status === 429) {
+    const errBody = await res.text().catch(() => "");
+    const isQuotaOrAuth =
+      res.status === 402 ||
+      res.status === 403 ||
+      res.status === 429 ||
+      /credit|quota|balance|unauthori|invalid.*key|limit/i.test(errBody);
+    if (isQuotaOrAuth) {
+      markExhausted("serper");
+      console.warn(`[google-scholar] Serper exhausted/unauthorized (HTTP ${res.status}): ${errBody.slice(0, 120)}`);
+      if (throwOnQuotaError) {
+        throw new Error(`Serper quota/auth error (HTTP ${res.status})`);
+      }
+    }
     return null;
   }
   if (!res.ok) return null;
 
   const data = await res.json();
-  if (data.message?.includes("Unauthorized") || data.statusCode === 403) {
+  if (
+    data.message?.includes("Unauthorized") ||
+    /credit|quota|balance/i.test(String(data.message ?? "")) ||
+    data.statusCode === 403 ||
+    data.statusCode === 400
+  ) {
     markExhausted("serper");
+    if (throwOnQuotaError) {
+      throw new Error(`Serper error: ${data.message ?? data.statusCode}`);
+    }
     return null;
   }
 
@@ -201,15 +223,11 @@ async function searchViaSerpAPI(
   const { query, limit = 100, yearFrom, yearTo } = options;
   const safeQuery = capScholarQuery(query, 250);
   const NUM_PER_PAGE = 20; // SerpAPI Scholar max = 20 per page
-  const totalPages = Math.min(Math.ceil(limit / NUM_PER_PAGE), 5);
+  // Cap at 3 pages (60 papers per GS lane = up to 120 across GS精确+GS广度) to balance recall & free monthly credits
+  const totalPages = Math.min(Math.ceil(limit / NUM_PER_PAGE), 3);
   const deadline = Date.now() + 18_000;
 
-  let allPapers: UnifiedPaper[] = [];
-
-  for (let pageNum = 0; pageNum < totalPages; pageNum++) {
-    if (Date.now() >= deadline) break;
-    if (pageNum > 0 && allPapers.length < pageNum * NUM_PER_PAGE - 5) break;
-
+  const fetchSerpPage = async (pageNum: number): Promise<UnifiedPaper[]> => {
     const params = new URLSearchParams({
       engine: "google_scholar",
       q: safeQuery,
@@ -218,19 +236,18 @@ async function searchViaSerpAPI(
       start: String(pageNum * NUM_PER_PAGE),
       hl: "en",
     });
-
     if (yearFrom != null) params.set("as_ylo", String(yearFrom));
     if (yearTo != null) params.set("as_yhi", String(yearTo));
 
     const res = await fetchWithRetry(
       `https://serpapi.com/search.json?${params}`,
       {},
-      { maxRetries: 2, baseDelayMs: 2000, retryOn: [429, 503] }
+      { maxRetries: 1, baseDelayMs: 1500, timeoutMs: 12000, retryOn: [429, 503] }
     );
 
     if (!res.ok) {
       if (pageNum === 0) throw new Error(`SerpAPI error: ${res.status}`);
-      break; // partial results from earlier pages are still usable
+      return [];
     }
 
     const data = await res.json();
@@ -238,10 +255,10 @@ async function searchViaSerpAPI(
     if (data.error?.includes("run out of searches") || data.error?.includes("Invalid API key")) {
       markExhausted("serpapi");
       if (pageNum === 0) throw new Error("SerpAPI quota exhausted");
-      break;
+      return [];
     }
 
-    const papers: UnifiedPaper[] = (data.organic_results ?? []).map(
+    return (data.organic_results ?? []).map(
       (r: Record<string, unknown>) => {
         const pubInfo = r.publication_info as {
           summary?: string;
@@ -287,11 +304,21 @@ async function searchViaSerpAPI(
         };
       }
     );
+  };
 
-    allPapers = [...allPapers, ...papers];
+  // Fetch page 0 first; if full page returned and within deadline, fetch remaining pages in parallel
+  const page0 = await fetchSerpPage(0);
+  const allPapers: UnifiedPaper[] = [...page0];
+
+  if (totalPages > 1 && page0.length >= NUM_PER_PAGE - 5 && Date.now() < deadline) {
+    const restPages = Array.from({ length: totalPages - 1 }, (_, i) => i + 1);
+    const restResults = await Promise.all(restPages.map((p) => fetchSerpPage(p).catch(() => [])));
+    for (const batch of restResults) {
+      allPapers.push(...batch);
+    }
   }
 
-  console.log(`[google-scholar] SerpAPI returned ${allPapers.length} papers`);
+  console.log(`[google-scholar] SerpAPI returned ${allPapers.length} papers for "${safeQuery.slice(0, 60)}"`);
 
   return {
     papers: allPapers,

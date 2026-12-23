@@ -439,8 +439,10 @@ async function tryPublisherHtml(doi: string): Promise<FullTextResult | null> {
  * is publicly visible on the page (even for paywalled articles).
  */
 function extractPublisherContent(html: string, url: string, doi: string): string | null {
+  // Cap HTML size to prevent pathological regex backtracking on multi-MB pages
+  const boundedHtml = html.length > 500_000 ? html.slice(0, 500_000) : html;
   // Strip scripts/styles/nav first
-  let cleaned = html
+  let cleaned = boundedHtml
     .replace(/<script[\s\S]*?<\/script>/gi, "")
     .replace(/<style[\s\S]*?<\/style>/gi, "")
     .replace(/<nav[\s\S]*?<\/nav>/gi, "")
@@ -558,7 +560,7 @@ function extractPublisherContent(html: string, url: string, doi: string): string
   // ── Generic academic selectors (fallback for any publisher) ──
   if (parts.length === 0) {
     const genericSelectors = [
-      /<article[^>]*>([\s\S]*?)<\/article>/i,
+      /<article[^>]*>([\s\S]*?)<\/article>/gi,
       /<div[^>]*class="[^"]*(?:article-content|paper-content|full-text|fulltext|main-content|article__body|article-body)[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
       /<div[^>]*id="[^"]*(?:article-body|full-text|main-text|body|content)[^"]*"[^>]*>([\s\S]*?)<\/div>/gi,
       /<section[^>]*class="[^"]*(?:abstract|introduction|body|discussion|conclusion|results|methods)[^"]*"[^>]*>([\s\S]*?)<\/section>/gi,
@@ -569,6 +571,8 @@ function extractPublisherContent(html: string, url: string, doi: string): string
       while ((m = sel.exec(cleaned)) !== null) {
         const t = stripHtml(m[1] || m[0]);
         if (t.length > 150) parts.push(t);
+        // Defensive guard: a non-global RegExp never advances lastIndex
+        if (!sel.global) break;
       }
     }
   }
