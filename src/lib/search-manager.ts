@@ -190,9 +190,11 @@ class BackgroundSearchManager {
                   p.relevanceScore = evt.score;
                   p.relevanceReason = evt.reason;
                   p.keyMatch = evt.keyMatch;
+                  p.relevanceKeyMatch = evt.keyMatch;
                   p.relevanceContribution = evt.contribution;
                   p.relevanceMethodology = evt.methodology;
                   p.relevanceInnovation = evt.innovation;
+                  p.relevanceDataSource = evt.dataSource || "摘要";
                 }
                 // Re-sort: scored papers first (by score desc, then citations), unscored last
                 this.state.result.papers.sort((a: Record<string, unknown>, b: Record<string, unknown>) => {

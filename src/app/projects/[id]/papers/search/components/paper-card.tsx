@@ -124,7 +124,7 @@ export function PaperCard({
           </div>
           {/* AI Analysis — 每篇都显示 */}
           {/* AI Analysis — 每篇论文都必须有 */}
-          {paper.relevanceScore != null && (
+          {paper.relevanceScore != null && (paper.relevanceReason || paper.relevanceContribution || paper.relevanceMethodology || paper.relevanceInnovation) && (
             <details open className="mt-2 group">
               <summary className="list-none flex items-center gap-1.5 text-[11px] cursor-pointer select-none">
                 <span className="transition-transform group-open:rotate-90 text-emerald-600">▶</span>

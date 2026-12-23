@@ -35,10 +35,9 @@ export interface ScoredPaper extends UnifiedPaper {
 }
 
 // 200 concurrent — benchmarked optimal on DeepSeek-V4.1-Flash-1017 (deepseek-flash):
-// flat p50=2.3s, lowest p90=3.17s, 55.2 req/s, 0% 429; 60-150 paper pools finish in 1 wave (~4.2s).
+// flat p50=2.3s, lowest p90=3.17s, 55.2 req/s, 0% 429; 60-150 paper pools finish in 1 wave (~4.2s),
+// 1000+ paper unlimited pools finish in ~20s with full per-paper differentiation.
 const SCORING_CONCURRENCY = DEEPSEEK_CONCURRENCY.SCORING;
-// Single mode: 1 paper per LLM call — best score differentiation
-const BATCH_SCORING_THRESHOLD = 999; // disabled — always single mode
 const SCORING_DEFAULT_PROVIDER: AIProvider = "deepseek-fast";
 
 const SINGLE_SYSTEM = `You are a strict academic paper relevance scorer. Evaluate ONE paper against the user's query.
@@ -65,23 +64,6 @@ If "Key search dimensions" are listed, they show the BREADTH of the user's topic
 Output JSON (Chinese text). "reason" MUST come before "score" and they must be consistent:
 {"reason":"先分析：该论文的核心研究问题是什么，与查询主题的关系（2-3句话，引用论文标题中的关键词）","keyMatch":["匹配的概念"],"score":8,"contribution":"该论文的核心贡献（1-2句）","methodology":"研究方法（1句）","innovation":"创新点（1句）","dataSource":"摘要"}`;
 
-const BATCH_SYSTEM = `You are an academic literature relevance scorer. Your ONLY job is to evaluate how well each paper matches the user's SPECIFIC search query.
-
-CRITICAL RULES:
-1. Score STRICTLY based on topical relevance to the user's query.
-2. You MUST differentiate scores — NOT all papers should get the same score.
-3. First mentally RANK papers from most to least relevant, THEN assign scores.
-
-Scoring (0-10):
-- 9-10: ONLY for comprehensive reviews/surveys of the EXACT query topic
-- 7-8: Paper's PRIMARY focus matches the query topic
-- 5-6: Query topic is a SECONDARY aspect of the paper
-- 3-4: Shares keywords but studies a DIFFERENT topic
-- 0-2: Completely unrelated field
-
-Output a JSON array. Use Chinese for text fields:
-[{"index":0,"score":8,"reason":"具体说明为什么给这个分数","keyMatch":["matched concepts"],"contribution":"核心贡献（1-2句）","methodology":"方法（1句）","innovation":"创新点（1句）","dataSource":"摘要"}]`;
-
 function buildSinglePrompt(
   paper: UnifiedPaper,
   userQuery: string,
@@ -107,51 +89,96 @@ function buildSinglePrompt(
   return `${queryDesc}\n\n${paperText}`;
 }
 
-function buildBatchPrompt(
-  papers: UnifiedPaper[],
-  offset: number,
-  userQuery: string,
-  translatedQuery: string | undefined
-): string {
-  const queryLine = translatedQuery
-    ? `>>> USER QUERY: "${userQuery}" (English: ${translatedQuery}) <<<`
-    : `>>> USER QUERY: "${userQuery}" <<<`;
+/**
+ * Extract a JSON object from LLM output, handling markdown fences, stray text,
+ * single-element arrays, and nested wrapper objects (e.g. { result: { ... } }).
+ */
+function extractScoreObject(raw: string): Record<string, unknown> {
+  const cleaned = raw
+    .replace(/```json\s*/gi, "")
+    .replace(/```\s*/g, "")
+    .trim();
 
-  const papersText = papers
-    .map((p, i) => {
-      const idx = offset + i;
-      const ext = p as any;
-      const ctxs = ext._citationContexts as string[] | undefined;
-      const tldr = ext._tldr as string | undefined;
-      let text = `[${idx}] Title: ${p.title}\nVenue: ${p.venue ?? "Unknown"}\nAbstract: ${(p.abstract ?? "N/A").slice(0, 400)}`;
-      if (tldr) text += `\nTL;DR: ${tldr}`;
-      if (ctxs && ctxs.length > 0) {
-        text += `\nCitations:\n${ctxs.slice(0, 3).map(c => `- "${c.slice(0, 150)}"`).join("\n")}`;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      parsed = JSON.parse(cleaned.slice(start, end + 1));
+    } else {
+      throw new Error("No JSON object found in relevance scorer output");
+    }
+  }
+
+  let obj: unknown = Array.isArray(parsed) ? parsed[0] : parsed;
+  if (!obj || typeof obj !== "object") {
+    throw new Error("Parsed relevance score is not an object");
+  }
+
+  let rec = obj as Record<string, unknown>;
+  // Unwrap wrapper objects like { result: { score, reason } } or { evaluation: { ... } }
+  if (rec.score === undefined && rec.reason === undefined) {
+    const values = Object.values(rec);
+    for (const v of values) {
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        const inner = v as Record<string, unknown>;
+        if (inner.score !== undefined || inner.reason !== undefined) {
+          rec = inner;
+          break;
+        }
+      } else if (Array.isArray(v) && v.length > 0 && v[0] && typeof v[0] === "object") {
+        const inner = v[0] as Record<string, unknown>;
+        if (inner.score !== undefined || inner.reason !== undefined) {
+          rec = inner;
+          break;
+        }
       }
-      return text;
-    })
-    .join("\n\n---\n\n");
+    }
+  }
 
-  return `${queryLine}\n\nScore each paper's relevance to the ABOVE query:\n\n${papersText}`;
+  return rec;
 }
 
-function parseScore(s: Record<string, unknown>): RelevanceScore {
+function parseScoreStrict(s: Record<string, unknown>): RelevanceScore {
+  const rawScore =
+    typeof s.score === "number"
+      ? s.score
+      : typeof s.score === "string" && s.score.trim() !== ""
+        ? Number(s.score)
+        : NaN;
+
+  const reason = typeof s.reason === "string" ? s.reason.trim() : "";
+
+  // Reject malformed / empty outputs so the caller retries instead of saving fake 5 + ""
+  if (!Number.isFinite(rawScore) || !reason) {
+    throw new Error(
+      `Invalid relevance score payload (score=${String(s.score)}, reasonLen=${reason.length})`
+    );
+  }
+
+  const clampedScore = Math.min(10, Math.max(0, Math.round(rawScore * 10) / 10));
+  const keyMatch = Array.isArray(s.keyMatch)
+    ? s.keyMatch.filter((k): k is string => typeof k === "string" && k.trim().length > 0)
+    : [];
+
   return {
     paperId: String(s.index ?? ""),
-    score: Math.min(10, Math.max(0, (s.score as number) ?? 5)),
-    reason: (s.reason as string) || "",
-    keyMatch: (s.keyMatch as string[]) ?? [],
-    contribution: (s.contribution as string) || "",
-    methodology: (s.methodology as string) || "",
-    innovation: (s.innovation as string) || "",
-    dataSource: (s.dataSource as string) || "",
+    score: clampedScore,
+    reason,
+    keyMatch,
+    contribution: typeof s.contribution === "string" ? s.contribution.trim() : "",
+    methodology: typeof s.methodology === "string" ? s.methodology.trim() : "",
+    innovation: typeof s.innovation === "string" ? s.innovation.trim() : "",
+    dataSource: typeof s.dataSource === "string" && s.dataSource.trim() ? s.dataSource.trim() : "摘要",
   };
 }
 
 /**
  * Score relevance with citation context enrichment.
- * For papers without full text, fetches S2 citation contexts to supplement abstracts.
- * Uses batch mode for 20+ papers.
+ * Always uses single-paper mode (1 paper / LLM call) at high concurrency so every paper
+ * receives a differentiated score and full structured Chinese evaluation regardless of pool size.
  */
 export async function scoreRelevance(
   papers: UnifiedPaper[],
@@ -193,133 +220,87 @@ export async function scoreRelevance(
         }
       });
       // 10s timeout — citation contexts are nice-to-have, not critical
+      let ctxTimer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        Promise.all(contextPromises),
-        new Promise((resolve) => setTimeout(resolve, 10000)),
+        Promise.all(contextPromises).finally(() => { if (ctxTimer) clearTimeout(ctxTimer); }),
+        new Promise<void>((resolve) => { ctxTimer = setTimeout(resolve, 10000); }),
       ]);
     }
   } catch (err) {
     console.error("[relevance-scorer] Citation context fetch failed:", err);
   }
 
-  const useBatchMode = papers.length >= BATCH_SCORING_THRESHOLD;
-  const batchSize = 10; // only used if batch mode is enabled (currently disabled)
-
   console.log(
-    `[relevance-scorer] Scoring ${papers.length} papers (${scoringProvider}, ` +
-    `${useBatchMode ? `batch mode: ${batchSize}/call` : "single mode"}, ` +
+    `[relevance-scorer] Scoring ${papers.length} papers (${scoringProvider}, single mode, ` +
     `${SCORING_CONCURRENCY} concurrent)`
   );
 
   const allScores = new Map<number, RelevanceScore>();
+  let lastProgressEmit = 0;
+  const progressStep = papers.length > 200 ? 10 : papers.length > 50 ? 5 : 1;
 
-  if (useBatchMode) {
-    const batches: { papers: UnifiedPaper[]; offset: number }[] = [];
-    for (let i = 0; i < papers.length; i += batchSize) {
-      batches.push({ papers: papers.slice(i, i + batchSize), offset: i });
-    }
+  // Always single mode: 1 paper per AI call — best score differentiation & full evaluation
+  // Retries up to 4 times with exponential backoff on network/parse/validation errors
+  await concurrentPool(
+    papers,
+    async (paper, idx) => {
+      const MAX_ATTEMPTS = 4;
+      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        try {
+          const response = await callAI({
+            provider: scoringProvider,
+            system: SINGLE_SYSTEM,
+            messages: [
+              {
+                role: "user",
+                content: buildSinglePrompt(paper, userQuery, translatedQuery, keyTerms),
+              },
+            ],
+            jsonMode: true,
+            noThinking: true,
+            temperature: 0,
+            // 1024 — generous ceiling so verbose Chinese JSON (reason/contribution/methodology/innovation)
+            // never truncates mid-object (model stops naturally at `}`)
+            maxTokens: 1024,
+            signal,
+          });
 
-    await concurrentPool(
-      batches,
-      async (batch) => {
-        const response = await callAI({
-          provider: scoringProvider,
-          system: BATCH_SYSTEM,
-          messages: [
-            {
-              role: "user",
-              content: buildBatchPrompt(batch.papers, batch.offset, userQuery, translatedQuery),
-            },
-          ],
-          jsonMode: true,
-          noThinking: true,
-          temperature: 0,
-          maxTokens: batch.papers.length * 150,
-          signal,
-        });
-
-        const cleaned = response.content
-          .replace(/```json\s*/g, "")
-          .replace(/```\s*/g, "")
-          .trim();
-        const parsed = JSON.parse(cleaned);
-        const scores = Array.isArray(parsed) ? parsed : [parsed];
-
-        for (const s of scores) {
-          const idx = typeof s.index === "number" ? s.index : batch.offset;
-          allScores.set(idx, parseScore(s));
-        }
-      },
-      SCORING_CONCURRENCY,
-      (completed, total) => {
-        const scored = Math.min(completed * batchSize, papers.length);
-        onProgress?.(scored, papers.length);
-        if (completed % 5 === 0 || completed === total) {
-          console.log(`[relevance-scorer] Batch progress: ${completed}/${total} batches`);
-        }
-      },
-      signal
-    );
-  } else {
-    // Single mode: 1 paper per AI call — better quality for smaller sets
-    // Includes 1 retry on failure to ensure complete analysis
-    await concurrentPool(
-      papers,
-      async (paper, idx) => {
-        const MAX_ATTEMPTS = 4;
-        for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-          try {
-            const response = await callAI({
-              provider: scoringProvider,
-              system: SINGLE_SYSTEM,
-              messages: [
-                {
-                  role: "user",
-                  content: buildSinglePrompt(paper, userQuery, translatedQuery, keyTerms),
-                },
-              ],
-              jsonMode: true,
-              noThinking: true,
-              temperature: 0,
-              // 700 — Chinese JSON (reason/contribution/methodology/innovation) can
-              // exceed 500 tokens and truncate, causing parse failures + retries
-              maxTokens: 700,
-              signal,
-            });
-
-            const cleaned = response.content
-              .replace(/```json\s*/g, "")
-              .replace(/```\s*/g, "")
-              .trim();
-            const parsed = JSON.parse(cleaned);
-            const s = Array.isArray(parsed) ? parsed[0] : parsed;
-            const score = parseScore(s);
-            allScores.set(idx, score);
-            onPaperScored?.(idx, score);
-            return; // success
-          } catch (err) {
-            // Caller aborted (client disconnect / stop button) — stop retrying immediately
-            if (signal?.aborted) throw err;
-            if (attempt < MAX_ATTEMPTS - 1) {
-              // Exponential backoff: 1s, 2s, 4s
-              const delay = 1000 * Math.pow(2, attempt);
-              await new Promise(r => setTimeout(r, delay));
-            } else {
-              console.warn(`[relevance-scorer] Failed after ${MAX_ATTEMPTS} attempts for paper ${idx}: ${(err as Error).message?.slice(0, 80)}`);
-            }
+          const rawObj = extractScoreObject(response.content);
+          const score = parseScoreStrict(rawObj);
+          allScores.set(idx, score);
+          onPaperScored?.(idx, score);
+          return; // success
+        } catch (err) {
+          // Caller aborted (client disconnect / stop button) — stop retrying immediately
+          if (signal?.aborted) throw err;
+          if (attempt < MAX_ATTEMPTS - 1) {
+            // Exponential backoff: 1s, 2s, 4s
+            const delay = 1000 * Math.pow(2, attempt);
+            await new Promise(r => setTimeout(r, delay));
+          } else {
+            console.warn(`[relevance-scorer] Failed after ${MAX_ATTEMPTS} attempts for paper ${idx}: ${(err as Error).message?.slice(0, 100)}`);
           }
         }
-      },
-      SCORING_CONCURRENCY,
-      (completed, total) => {
+      }
+    },
+    SCORING_CONCURRENCY,
+    (completed, total) => {
+      const now = Date.now();
+      if (
+        completed === 1 ||
+        completed === total ||
+        completed % progressStep === 0 ||
+        now - lastProgressEmit >= 400
+      ) {
+        lastProgressEmit = now;
         onProgress?.(completed, total);
-        if (completed % 10 === 0 || completed === total) {
-          console.log(`[relevance-scorer] Progress: ${completed}/${total}`);
-        }
-      },
-      signal
-    );
-  }
+      }
+      if (completed % 50 === 0 || completed === total) {
+        console.log(`[relevance-scorer] Progress: ${completed}/${total} (scored=${allScores.size})`);
+      }
+    },
+    signal
+  );
 
   // Merge scores back into papers
   // Papers that failed scoring get undefined relevanceScore (not a fake default 5)
@@ -332,7 +313,7 @@ export async function scoreRelevance(
       relevanceContribution: score?.contribution || "",
       relevanceMethodology: score?.methodology || "",
       relevanceInnovation: score?.innovation || "",
-      relevanceDataSource: score ? "摘要" : "",
+      relevanceDataSource: score ? score.dataSource || "摘要" : "",
       relevanceKeyMatch: score?.keyMatch ?? [],
       hasFullText: false,
     } as ScoredPaper;

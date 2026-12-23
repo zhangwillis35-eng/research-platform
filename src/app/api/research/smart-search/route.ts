@@ -82,10 +82,9 @@ export async function POST(request: Request) {
               send({ type: "status", phase, message: detail });
             },
             journalLang,
-            // Stream individual paper scores as they complete
-            enableRelevanceScoring ? (paperIndex, score) => {
-              send({ type: "paper_score", paperIndex, ...score });
-            } : undefined,
+            // Papers are delivered after scoring via papers_chunk (with full scores + evaluations);
+            // avoid flooding the SSE stream with 1,000+ pre-chunk paper_score frames.
+            undefined,
             request.signal
           );
 

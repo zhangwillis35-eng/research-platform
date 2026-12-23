@@ -1058,8 +1058,10 @@ export async function smartSearch(
         plan.keyTerms
       );
       // Don't pre-filter here — let applyTieredLimit handle the final selection
-      // Sort by score descending so applyTieredLimit picks best papers first
-      scoredPapers.sort((a, b) => (b.relevanceScore ?? 0) - (a.relevanceScore ?? 0));
+      // Sort by score descending so applyTieredLimit picks best papers first (-1 keeps rare unscored items last)
+      scoredPapers.sort((a, b) => (b.relevanceScore ?? -1) - (a.relevanceScore ?? -1));
+      const scoredCount = scoredPapers.filter((p) => p.relevanceScore != null).length;
+      console.log(`[smart-search] Relevance scoring finished: ${scoredCount}/${scoredPapers.length} scored`);
       relevanceScored = true;
     } catch (err) {
       console.error("[smart-search] abstract scoring failed:", err);
