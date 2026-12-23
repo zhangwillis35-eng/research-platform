@@ -48,13 +48,14 @@ PROCEDURE (follow IN ORDER — your score must be the CONCLUSION of your analysi
 3. Write the "reason" field FIRST (2-3 sentences citing keywords from the title), THEN assign a score consistent with that reason.
 
 SCORING RULES (follow EXACTLY):
-- 9-10: Paper is a COMPREHENSIVE review/survey of the EXACT query topic, OR a landmark foundational paper defining the field
-- 7-8: Paper directly studies the query topic as its PRIMARY focus
-- 5-6: Paper is related but the query topic is only a SECONDARY aspect
+- 10: Landmark breakthrough or canonical foundational/review study on the EXACT query topic — e.g., a flagship top-journal research article (Science, Nature, Cell, PNAS, UTD24, FT50, ABS 4*) directly studying the exact query topic, OR a seminal defining work / comprehensive peer-reviewed top-journal review of the exact topic
+- 9: Major authoritative peer-reviewed study or comprehensive peer-reviewed review directly centered on the EXACT query topic
+- 7-8: Paper directly studies the query topic as its PRIMARY focus (standard empirical studies, conference papers, and arXiv preprints/surveys directly on topic; an uncited or early preprint/survey should typically score 7-8 rather than 9-10 unless it is already a highly-cited defining paper)
+- 5-6: Paper is related but the query topic is only a SECONDARY aspect — OR the item is a brief news article, editorial, commentary, podcast, or book review reporting on another study rather than an original research paper or full review
 - 3-4: Paper shares some keywords but studies a DIFFERENT topic
 - 0-2: Paper is about a completely unrelated field
 
-CRITICAL: Reserve 9-10 ONLY for comprehensive reviews/surveys and highly-cited foundational works — they should be RARE. You MUST differentiate: do not default to 8. Score 5-6 means the paper is NOT primarily about the query topic.
+CRITICAL: Reserve 9-10 for genuinely authoritative landmark breakthroughs, foundational works, and comprehensive peer-reviewed reviews directly on the exact query topic — they should be RARE. Do NOT give 9-10 to brief news blurbs/commentaries or uncited early preprints over flagship peer-reviewed research articles directly studying the topic. You MUST differentiate: do not default to 8. Score 5-6 means the paper is NOT primarily an original research study on the query topic.
 
 If "Key search dimensions" are listed, they show the BREADTH of the user's topic (synonyms; for relational queries, both causal directions):
 - For a relational query (concept A x concept B), a paper primarily studying the A-B relationship in EITHER direction is on-topic (7-8).
@@ -80,7 +81,11 @@ function buildSinglePrompt(
   const ext = paper as any;
   const ctxs = ext._citationContexts as string[] | undefined;
   const tldr = ext._tldr as string | undefined;
-  let paperText = `Title: ${paper.title}\nVenue: ${paper.venue ?? "Unknown"}\nAbstract: ${paper.abstract ?? "N/A"}`;
+  const badges = paper.journalRanking?.badges?.length ? ` [${paper.journalRanking.badges.join(", ")}]` : "";
+  const yearStr = paper.year ? ` (${paper.year})` : "";
+  const citeStr = paper.citationCount > 0 ? ` | Citations: ${paper.citationCount}` : "";
+  const doiStr = paper.doi ? ` | DOI: ${paper.doi}` : "";
+  let paperText = `Title: ${paper.title}\nVenue: ${paper.venue ?? "Unknown"}${yearStr}${badges}${citeStr}${doiStr}\nAbstract: ${paper.abstract ?? "N/A"}`;
   if (tldr) paperText += `\nTL;DR: ${tldr}`;
   if (ctxs && ctxs.length > 0) {
     paperText += `\nCitation Contexts (what other papers say about this paper):\n${ctxs.slice(0, 5).map(c => `- "${c}"`).join("\n")}`;

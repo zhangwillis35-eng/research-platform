@@ -1,5 +1,6 @@
 // Shared types, constants and pure helpers for the literature search page.
 // Extracted verbatim from page.tsx — no logic changes.
+import { comparePapersByRelevance } from "@/lib/research/paper-ranking";
 
 export interface Author {
   name: string;
@@ -227,9 +228,7 @@ export function sortPapers(papers: Paper[], sortBy: SortBy): Paper[] {
       return sorted.sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999));
     case "relevance":
     default:
-      return sorted.sort(
-        (a, b) => (b.relevanceScore ?? 0) - (a.relevanceScore ?? 0)
-      );
+      return sorted.sort((a, b) => comparePapersByRelevance(a, b));
   }
 }
 

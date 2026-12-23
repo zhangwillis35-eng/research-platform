@@ -5,7 +5,7 @@ import { searchGoogleScholar } from "./google-scholar";
 import { searchArxiv } from "./arxiv";
 import { searchCORE } from "./core";
 import { searchWoS } from "./wos";
-import { searchPubMed } from "./pubmed";
+import { searchPubMed, searchPubMedTopJournals } from "./pubmed";
 import { searchDBLP } from "./dblp";
 import { searchBioRxiv } from "./biorxiv";
 import { searchCrossRef } from "./crossref-search";
@@ -15,6 +15,11 @@ import { batchFindOpenAccess } from "./unpaywall";
 import { getEnv } from "@/lib/env";
 import { fetchFullText } from "@/lib/research/fulltext-fetcher";
 import { fetchWithRetry } from "@/lib/retry-fetch";
+import {
+  cleanVenueName,
+  getVenueAuthorityTier,
+  isPreprintVenue,
+} from "@/lib/research/paper-ranking";
 
 // Google Scholar is PRIMARY but costs SerpAPI credits; others are free
 const DEFAULT_SOURCES: Array<UnifiedPaper["source"]> = [
@@ -96,13 +101,28 @@ export async function searchAllSourcesRaw(
   return { papers: deduplicated, results };
 }
 
-async function fetchExtraSourcesList(options: SearchOptions): Promise<SearchResult[]> {
+async function fetchExtraSourcesList(
+  options: SearchOptions & { altTerms?: string[] }
+): Promise<SearchResult[]> {
   const fallbackOa: SearchResult = { papers: [], total: 0, source: "openalex" };
+  const pubmedTerms = (options.altTerms && options.altTerms.length > 0)
+    ? options.altTerms
+    : [options.query];
+  // Build clean OR query for PubMed so both noun & adjective variants match (e.g. "AI sycophancy" OR "sycophantic AI")
+  const pubmedOrQuery = [...new Set(
+    pubmedTerms
+      .map((t) => t.replace(/[()"]/g, "").trim())
+      .filter((t) => t.length >= 2)
+  )]
+    .slice(0, 3)
+    .map((t) => (t.includes(" ") ? `"${t}"` : t))
+    .join(" OR ") || options.query;
+
   return Promise.all([
     withTimeout(searchArxiv({ ...options, limit: Math.min(options.limit ?? 15, 20) }).catch(() => fallbackOa), 8000, fallbackOa),
     withTimeout(searchCORE(options.query, Math.min(options.limit ?? 10, 15)).catch(() => fallbackOa), 8000, fallbackOa),
     withTimeout(searchWoS(options.query, Math.min(options.limit ?? 10, 15)).catch(() => fallbackOa), 8000, fallbackOa),
-    // Targeted search for Nature/Science/top-tier journals
+    // Targeted search for Nature/Science/top-tier journals (OpenAlex + free unlimited PubMed flagship sweep)
     withTimeout(
       searchOpenAlexTopVenues(options.query, {
         yearFrom: options.yearFrom,
@@ -114,8 +134,17 @@ async function fetchExtraSourcesList(options: SearchOptions): Promise<SearchResu
       8000,
       fallbackOa
     ),
-    // PubMed — biomedical + many Nature/Science papers
-    withTimeout(searchPubMed({ query: options.query, limit: 15, yearFrom: options.yearFrom, yearTo: options.yearTo }).catch(() => fallbackOa), 8000, fallbackOa),
+    withTimeout(
+      searchPubMedTopJournals(pubmedTerms, {
+        limit: 15,
+        yearFrom: options.yearFrom,
+        yearTo: options.yearTo,
+      }).catch(() => fallbackOa),
+      8000,
+      fallbackOa
+    ),
+    // PubMed — biomedical + multidisciplinary Science/Nature/PNAS papers
+    withTimeout(searchPubMed({ query: pubmedOrQuery, limit: 15, yearFrom: options.yearFrom, yearTo: options.yearTo }).catch(() => fallbackOa), 8000, fallbackOa),
     // DBLP — CS/IS papers
     withTimeout(searchDBLP(options.query, 15).catch(() => fallbackOa), 8000, fallbackOa),
     // bioRxiv/medRxiv — preprints
@@ -126,12 +155,12 @@ async function fetchExtraSourcesList(options: SearchOptions): Promise<SearchResu
 }
 
 /**
- * Search supplementary academic sources in parallel (arXiv, Top Venues, CrossRef,
- * PubMed, DBLP, bioRxiv, CORE, WoS). Invoked once per smartSearch run alongside
+ * Search supplementary academic sources in parallel (arXiv, Top Venues, PubMed Flagships,
+ * CrossRef, PubMed, DBLP, bioRxiv, CORE, WoS). Invoked once per smartSearch run alongside
  * Google Scholar / OpenAlex / Semantic Scholar.
  */
 export async function searchExtraSources(
-  options: SearchOptions
+  options: SearchOptions & { altTerms?: string[] }
 ): Promise<{ papers: UnifiedPaper[]; results: SearchResult[] }> {
   const extras = await fetchExtraSourcesList(options);
   const nonEmpty = extras.filter((r) => r.papers.length > 0);
@@ -149,8 +178,9 @@ export async function enrichPapersBatch(papers: UnifiedPaper[]): Promise<Unified
   const enriched = enrichPapers(papers);
 
   // Step 1.5: S2 cross-enrichment + Journal metadata — run IN PARALLEL with tight timeouts
+  // Include citationCount === 0 so PubMed/CrossRef flagship articles backfill real S2 citation counts + OA PDFs
   const needS2Enrichment = enriched.filter(
-    (p) => !p.abstract || p.abstract.length < 150 || !p.doi || !p.openAccessPdf
+    (p) => !p.abstract || p.abstract.length < 150 || !p.doi || !p.openAccessPdf || p.citationCount === 0
   );
   const unknownVenues = [...new Set(
     enriched.filter((p) => p.venue && !p.journalMeta?.impactFactor).map((p) => p.venue!)
@@ -467,8 +497,10 @@ export async function searchAllSources(
 
 export function enrichPapers(papers: UnifiedPaper[]): UnifiedPaper[] {
   return papers.map((paper) => {
-    const ranking = getJournalRanking(paper.venue);
-    const journalMeta = getJournalMetadata(paper.venue);
+    const cleanedVenue = paper.venue ? cleanVenueName(paper.venue) : undefined;
+    const venueForLookup = cleanedVenue || paper.venue;
+    const ranking = getJournalRanking(venueForLookup);
+    const journalMeta = getJournalMetadata(venueForLookup);
 
     // Build badges — UTD24/FT50 first, then classification badges
     const badges: string[] = [];
@@ -489,12 +521,13 @@ export function enrichPapers(papers: UnifiedPaper[]): UnifiedPaper[] {
       badges.push(`${journalMeta.conference.tier}会议`);
     }
     // arXiv preprint detection
-    if (paper.venue?.toLowerCase().startsWith("arxiv")) {
+    if (venueForLookup?.toLowerCase().startsWith("arxiv")) {
       badges.push("arXiv");
     }
 
     return {
       ...paper,
+      venue: venueForLookup,
       journalRanking: { ...ranking, badges },
       journalMeta,
       connectedPapersUrl: paper.doi
@@ -523,19 +556,45 @@ function searchBySource(
 }
 
 function deduplicatePapers(papers: UnifiedPaper[]): UnifiedPaper[] {
-  const seen = new Map<string, UnifiedPaper>();
+  const byKey = new Map<string, UnifiedPaper>();
+  const keyAlias = new Map<string, string>();
 
   for (const paper of papers) {
-    const key = getDeduplicationKey(paper);
-    const existing = seen.get(key);
-    if (!existing) {
-      seen.set(key, paper);
+    const doiKey = paper.doi
+      ? `doi:${paper.doi.toLowerCase().replace(/^https?:\/\/(dx\.)?doi\.org\//i, "")}`
+      : null;
+    const titleKey = getDeduplicationKey(paper);
+
+    const doiMatch = doiKey ? keyAlias.get(doiKey) : undefined;
+    const titleMatch = keyAlias.get(titleKey);
+
+    if (!doiMatch && !titleMatch) {
+      const storeKey = doiKey ?? titleKey;
+      byKey.set(storeKey, paper);
+      if (doiKey) keyAlias.set(doiKey, storeKey);
+      keyAlias.set(titleKey, storeKey);
+    } else if (doiMatch && titleMatch && doiMatch !== titleMatch) {
+      const a = byKey.get(doiMatch);
+      const b = byKey.get(titleMatch);
+      let merged = paper;
+      if (a) merged = mergePapers(a, merged);
+      if (b) merged = mergePapers(b, merged);
+      byKey.set(doiMatch, merged);
+      byKey.delete(titleMatch);
+      for (const [k, v] of keyAlias.entries()) {
+        if (v === titleMatch) keyAlias.set(k, doiMatch);
+      }
+      if (doiKey) keyAlias.set(doiKey, doiMatch);
+      keyAlias.set(titleKey, doiMatch);
     } else {
-      seen.set(key, mergePapers(existing, paper));
+      const existingKey = (doiMatch ?? titleMatch)!;
+      byKey.set(existingKey, mergePapers(byKey.get(existingKey)!, paper));
+      if (doiKey) keyAlias.set(doiKey, existingKey);
+      keyAlias.set(titleKey, existingKey);
     }
   }
 
-  return Array.from(seen.values());
+  return Array.from(byKey.values());
 }
 
 function getDeduplicationKey(paper: UnifiedPaper): string {
@@ -555,23 +614,76 @@ function normalizeTitle(title: string): string {
     .slice(0, 80);
 }
 
-function mergePapers(a: UnifiedPaper, b: UnifiedPaper): UnifiedPaper {
-  // Order-independent merge: always pick the richer/better value for each field
-  // Use the paper with longer abstract as the base (more complete metadata source)
-  const aAbsLen = a.abstract?.length ?? 0;
-  const bAbsLen = b.abstract?.length ?? 0;
-  const [primary, secondary] = aAbsLen >= bAbsLen ? [a, b] : [b, a];
-  return {
-    ...primary,
-    abstract: primary.abstract ?? secondary.abstract,
-    doi: primary.doi ?? secondary.doi,
-    year: primary.year ?? secondary.year,
-    venue: (primary.venue && primary.venue.length > (secondary.venue?.length ?? 0))
-      ? primary.venue : (secondary.venue ?? primary.venue),
-    citationCount: Math.max(a.citationCount, b.citationCount),
-    referenceCount: Math.max(a.referenceCount, b.referenceCount),
-    openAccessPdf: primary.openAccessPdf ?? secondary.openAccessPdf,
-    pdfUrl: primary.pdfUrl ?? secondary.pdfUrl,
-    fieldsOfStudy: primary.fieldsOfStudy ?? secondary.fieldsOfStudy,
+/**
+ * Canonical order-independent paper merge:
+ * Always keeps the HIGHER-AUTHORITY published version's title, venue, and year
+ * (e.g. Science 2026 beats an earlier arXiv/ICLR 2025 preprint carrying the same DOI!),
+ * while taking the maximum citationCount, longest non-truncated abstract, and best OA links.
+ */
+export function mergePapers(a: UnifiedPaper, b: UnifiedPaper): UnifiedPaper {
+  const tierA = getVenueAuthorityTier({
+    ...a,
+    venue: cleanVenueName(a.venue),
+    journalMeta: a.journalMeta ?? getJournalMetadata(cleanVenueName(a.venue)),
+    journalRanking: a.journalRanking ?? getJournalRanking(cleanVenueName(a.venue)),
+  });
+  const tierB = getVenueAuthorityTier({
+    ...b,
+    venue: cleanVenueName(b.venue),
+    journalMeta: b.journalMeta ?? getJournalMetadata(cleanVenueName(b.venue)),
+    journalRanking: b.journalRanking ?? getJournalRanking(cleanVenueName(b.venue)),
+  });
+
+  // Choose canonical base for title / venue / year:
+  // 1. Higher venue authority tier (published Science/Nature/UTD24 > conference > arXiv preprint)
+  // 2. Newer published year when both are non-preprints at the same tier
+  // 3. Longer clean abstract as final tie-breaker
+  let canonical: UnifiedPaper;
+  let other: UnifiedPaper;
+  if (tierA !== tierB) {
+    [canonical, other] = tierA > tierB ? [a, b] : [b, a];
+  } else if ((a.year ?? 0) !== (b.year ?? 0) && !isPreprintVenue(a.venue, a.doi) && !isPreprintVenue(b.venue, b.doi)) {
+    [canonical, other] = (a.year ?? 0) > (b.year ?? 0) ? [a, b] : [b, a];
+  } else {
+    const aAbsLen = a.abstract?.length ?? 0;
+    const bAbsLen = b.abstract?.length ?? 0;
+    [canonical, other] = aAbsLen >= bAbsLen ? [a, b] : [b, a];
+  }
+
+  // Pick the fuller, non-truncated abstract
+  const isTruncated = (s?: string) => !s || s.includes("…") || s.includes("...");
+  let bestAbstract = canonical.abstract;
+  if (!bestAbstract || (isTruncated(bestAbstract) && !isTruncated(other.abstract)) || ((other.abstract?.length ?? 0) > bestAbstract.length + 40 && !isTruncated(other.abstract))) {
+    bestAbstract = other.abstract ?? bestAbstract;
+  }
+
+  // Prefer published non-preprint DOI over arXiv DOI
+  const pickDoi = (d1?: string, d2?: string) => {
+    if (d1 && !d1.toLowerCase().startsWith("10.48550/")) return d1;
+    if (d2 && !d2.toLowerCase().startsWith("10.48550/")) return d2;
+    return d1 ?? d2;
   };
+
+  const merged: UnifiedPaper = {
+    ...canonical,
+    venue: cleanVenueName(canonical.venue) || cleanVenueName(other.venue) || canonical.venue || other.venue,
+    abstract: bestAbstract,
+    doi: pickDoi(canonical.doi, other.doi),
+    year: canonical.year ?? other.year,
+    authors: canonical.authors.length >= other.authors.length ? canonical.authors : other.authors,
+    citationCount: Math.max(a.citationCount ?? 0, b.citationCount ?? 0),
+    referenceCount: Math.max(a.referenceCount ?? 0, b.referenceCount ?? 0),
+    openAccessPdf: canonical.openAccessPdf ?? other.openAccessPdf,
+    pdfUrl: canonical.pdfUrl ?? other.pdfUrl,
+    externalId: canonical.externalId ?? other.externalId,
+    fieldsOfStudy: canonical.fieldsOfStudy?.length ? canonical.fieldsOfStudy : other.fieldsOfStudy,
+  };
+
+  // Preserve _tldr if present on either record
+  const tldr = (canonical as unknown as Record<string, unknown>)._tldr ?? (other as unknown as Record<string, unknown>)._tldr;
+  if (tldr) {
+    (merged as unknown as Record<string, unknown>)._tldr = tldr;
+  }
+
+  return merged;
 }

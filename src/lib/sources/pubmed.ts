@@ -7,9 +7,51 @@
 import type { UnifiedPaper, SearchOptions, SearchResult } from "./types";
 import { proxyFetch } from "@/lib/ai/proxy-fetch";
 import { getEnv } from "@/lib/env";
+import { cleanVenueName } from "@/lib/research/paper-ranking";
 
 const ESEARCH_BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi";
 const EFETCH_BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi";
+
+const PUBMED_TOP_JOURNAL_FILTER = [
+  '"Science"[ta]',
+  '"Nature"[ta]',
+  '"Cell"[ta]',
+  '"Lancet"[ta]',
+  '"N Engl J Med"[ta]',
+  '"Proc Natl Acad Sci U S A"[ta]',
+  '"Nat Hum Behav"[ta]',
+  '"Nat Mach Intell"[ta]',
+  '"Nat Commun"[ta]',
+  '"Nat Med"[ta]',
+  '"Sci Adv"[ta]',
+  '"Sci Robot"[ta]',
+].join(" OR ");
+
+/**
+ * Targeted PubMed search scoped to flagship multidisciplinary journals (Science, Nature,
+ * Nature Human Behaviour, Nature Machine Intelligence, PNAS, Science Advances, Cell, Lancet, NEJM).
+ * Free, unlimited, ~300ms — guarantees top-journal recall even when OpenAlex is rate-limited.
+ */
+export async function searchPubMedTopJournals(
+  terms: string[],
+  options?: { limit?: number; yearFrom?: number; yearTo?: number }
+): Promise<SearchResult> {
+  const cleanTerms = [...new Set(
+    terms
+      .map((t) => t.replace(/[()"]/g, "").trim())
+      .filter((t) => t.length >= 2)
+  )].slice(0, 4);
+  if (cleanTerms.length === 0) return { papers: [], total: 0, source: "openalex" };
+
+  const topicExpr = cleanTerms.map((t) => (t.includes(" ") ? `"${t}"` : t)).join(" OR ");
+  const query = `(${topicExpr}) AND (${PUBMED_TOP_JOURNAL_FILTER})`;
+  return searchPubMed({
+    query,
+    limit: options?.limit ?? 15,
+    yearFrom: options?.yearFrom,
+    yearTo: options?.yearTo,
+  });
+}
 
 export async function searchPubMed(
   options: SearchOptions
@@ -97,19 +139,31 @@ function parsePubMedXml(xml: string): UnifiedPaper[] {
   while ((match = articleRegex.exec(xml)) !== null) {
     const article = match[1];
 
-    const title = extractTag(article, "ArticleTitle")?.replace(/<[^>]+>/g, "").trim();
+    const title = extractTag(article, "ArticleTitle")
+      ?.replace(/<[^>]+>/g, "")
+      .trim()
+      .replace(/\.$/, "");
     if (!title) continue;
 
-    const abstract = extractTag(article, "AbstractText")?.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    // Join ALL <AbstractText> blocks (PubMed structured abstracts have multiple sections)
+    const abstractParts: string[] = [];
+    const absRegex = /<AbstractText[^>]*>([\s\S]*?)<\/AbstractText>/gi;
+    let absMatch;
+    while ((absMatch = absRegex.exec(article)) !== null) {
+      const cleaned = absMatch[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      if (cleaned) abstractParts.push(cleaned);
+    }
+    const abstract = abstractParts.length > 0 ? abstractParts.join(" ") : undefined;
 
     // Year
     const pubDateBlock = extractTag(article, "PubDate");
     const yearStr = pubDateBlock ? extractTag(pubDateBlock, "Year") : undefined;
     const year = yearStr ? parseInt(yearStr, 10) : undefined;
 
-    // Journal
+    // Journal — strip PubMed city qualifiers like "Science (New York, N.Y.)" → "Science"
     const journalBlock = extractTag(article, "Journal");
-    const venue = journalBlock ? extractTag(journalBlock, "Title") : undefined;
+    const rawVenue = journalBlock ? extractTag(journalBlock, "Title") : undefined;
+    const venue = rawVenue ? cleanVenueName(rawVenue) : undefined;
 
     // Authors
     const authors: { name: string }[] = [];

@@ -9,12 +9,13 @@
  */
 import { callAI } from "@/lib/ai";
 import type { AIProvider } from "@/lib/ai";
-import { searchAllSourcesRaw, searchExtraSources, enrichPapersBatch } from "@/lib/sources/aggregator";
+import { searchAllSourcesRaw, searchExtraSources, enrichPapersBatch, mergePapers } from "@/lib/sources/aggregator";
 import { searchOpenAlexByJournals } from "@/lib/sources/openalex";
 import { FT50_JOURNALS, UTD24_JOURNALS } from "@/lib/sources/journal-rankings";
 import type { SearchResult } from "@/lib/sources/types";
 import type { UnifiedPaper } from "@/lib/sources/types";
 import { scoreRelevance, type ScoredPaper } from "./relevance-scorer";
+import { comparePapersByRelevance } from "./paper-ranking";
 
 export interface SearchFilters {
   minABS?: "1" | "2" | "3" | "4" | "4*";
@@ -140,39 +141,16 @@ function isQualitySource(p: UnifiedPaper): boolean {
   return false;
 }
 
-/** Sort by tiered relevance bands, then citations within each band.
- *  Band A (8-10): highest relevance — sort by citations (most impactful first)
- *  Band B (6-7):  good relevance — sort by citations
- *  Band C (≤5):   marginal — keep original relevance order, then citations
- *  Unscored (null): placed after Band C, sorted by citations
+/**
+ * Sort papers by unified academic quality & relevance:
+ *   Band 0 (score 8-10): core on-topic → composite of AI relevance + venue authority (Science/Nature/UTD24/FT50/Q1) + citation velocity
+ *   Band 1 (score 6-7):  moderately related → same composite ranking
+ *   Band 2 (score <=5):  low relevance / news / off-topic → strict relevance order (no venue boost)
+ *   Band 3 (unscored):   placed last, sorted by venue authority + citations
  */
 function sortByQuality(papers: ScoredPaper[]): ScoredPaper[] {
-  return papers.sort((a, b) => {
-    const scoreA = a.relevanceScore ?? -1;
-    const scoreB = b.relevanceScore ?? -1;
-
-    // If both scored: sort by relevance band, then citations
-    if (scoreA >= 0 && scoreB >= 0) {
-      const bandOf = (s: number) => s >= 8 ? 0 : s >= 6 ? 1 : 2;
-      const bandA = bandOf(scoreA);
-      const bandB = bandOf(scoreB);
-      if (bandA !== bandB) return bandA - bandB;
-      if (scoreB !== scoreA) return scoreB - scoreA;
-      if (b.citationCount !== a.citationCount) return b.citationCount - a.citationCount;
-      return (a.title ?? "").localeCompare(b.title ?? "");
-    }
-
-    // If only one scored, scored paper wins
-    if (scoreA >= 0) return -1;
-    if (scoreB >= 0) return 1;
-
-    // Both unscored: fall back to priority tier + citations
-    const aTier = getPriorityTier(a);
-    const bTier = getPriorityTier(b);
-    if (aTier !== bTier) return aTier - bTier;
-    if (b.citationCount !== a.citationCount) return b.citationCount - a.citationCount;
-    return (a.title ?? "").localeCompare(b.title ?? "");
-  });
+  const currentYear = new Date().getFullYear();
+  return papers.sort((a, b) => comparePapersByRelevance(a, b, currentYear));
 }
 
 function applyTieredLimit(papers: ScoredPaper[], limit: number, relevanceScored: boolean, journalLang: JournalLang = "en"): ScoredPaper[] {
@@ -700,10 +678,15 @@ export async function smartSearch(
         { label: "OpenAlex广度", papers: [] as UnifiedPaper[], results: [] as SearchResult[] },
         "Broad OpenAlex", 35000
       ),
-      // 5. Extra academic sources (arXiv, Top Venues, CrossRef, PubMed, DBLP, bioRxiv, CORE, WoS)
+      // 5. Extra academic sources (arXiv, Top Venues, PubMed Flagships, CrossRef, PubMed, DBLP, bioRxiv, CORE, WoS)
       withTimeout(
         searchExtraSources({
           query: rawSemanticQuery,
+          altTerms: [
+            rawSemanticQuery,
+            ...(plan.keyTerms ?? []).slice(0, 3),
+            ...Object.values(plan.synonyms ?? {}).flat().slice(0, 3),
+          ],
           limit: 20,
           yearFrom,
           yearTo,
@@ -787,8 +770,11 @@ export async function smartSearch(
   const totalRaw = allResults.reduce((sum, r) => sum + r.papers.length, 0);
   onProgress?.("dedup", `检索到 ${totalRaw} 条结果，正在去重合并...`);
 
-  // Step 5: Merge and deduplicate — GS results first (as base), free sources supplement
+  // Step 5: Merge and deduplicate across ALL sources using canonical authority-first merge
+  // (matches on BOTH DOI and normalized title so a published Science/Nature record never gets
+  // overwritten by a higher-cited preprint record sharing the same DOI — instead they merge!).
   const seen = new Map<string, UnifiedPaper>();
+  const keyAlias = new Map<string, string>();
   const byQuery: Record<string, number> = {};
 
   for (let i = 0; i < allResults.length; i++) {
@@ -797,16 +783,44 @@ export async function smartSearch(
     byQuery[queryLabel] = (byQuery[queryLabel] ?? 0) + result.papers.length;
 
     for (const paper of result.papers) {
-      const key =
-        paper.doi?.toLowerCase() ||
-        paper.title
-          ?.toLowerCase()
-          .replace(/[^a-z0-9\u4e00-\u9fff]/g, "")
-          .slice(0, 80);
-      if (!key) continue;
-      const existing = seen.get(key);
-      if (!existing || paper.citationCount > existing.citationCount) {
-        seen.set(key, paper);
+      const doiKey = paper.doi ? `doi:${paper.doi.toLowerCase().replace(/^https?:\/\/(dx\.)?doi\.org\//i, "")}` : null;
+      const normTitle = paper.title
+        ?.toLowerCase()
+        .replace(/<[^>]+>/g, "")
+        .replace(/[^a-z0-9\u4e00-\u9fff]/g, "")
+        .slice(0, 80);
+      const titleKey = normTitle && normTitle.length >= 12 ? `title:${normTitle}` : null;
+      const primaryKey = doiKey ?? titleKey;
+      if (!primaryKey) continue;
+
+      const doiMatch = doiKey ? keyAlias.get(doiKey) : undefined;
+      const titleMatch = titleKey ? keyAlias.get(titleKey) : undefined;
+
+      if (!doiMatch && !titleMatch) {
+        seen.set(primaryKey, paper);
+        if (doiKey) keyAlias.set(doiKey, primaryKey);
+        if (titleKey) keyAlias.set(titleKey, primaryKey);
+      } else if (doiMatch && titleMatch && doiMatch !== titleMatch) {
+        // Two previously separate entries (e.g. GS title-only + S2 preprint DOI) are bridged
+        // by a third record carrying both DOI and canonical title — union them into one!
+        const a = seen.get(doiMatch);
+        const b = seen.get(titleMatch);
+        let merged = paper;
+        if (a) merged = mergePapers(a, merged);
+        if (b) merged = mergePapers(b, merged);
+        seen.set(doiMatch, merged);
+        seen.delete(titleMatch);
+        for (const [k, v] of keyAlias.entries()) {
+          if (v === titleMatch) keyAlias.set(k, doiMatch);
+        }
+        if (doiKey) keyAlias.set(doiKey, doiMatch);
+        if (titleKey) keyAlias.set(titleKey, doiMatch);
+      } else {
+        const existingKey = (doiMatch ?? titleMatch)!;
+        const existing = seen.get(existingKey)!;
+        seen.set(existingKey, mergePapers(existing, paper));
+        if (doiKey) keyAlias.set(doiKey, existingKey);
+        if (titleKey) keyAlias.set(titleKey, existingKey);
       }
     }
   }
