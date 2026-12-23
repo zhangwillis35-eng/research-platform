@@ -214,10 +214,11 @@ export async function getCitationContexts(
   limit: number = 5
 ): Promise<string[]> {
   try {
+    await acquireS2Slot();
     const res = await fetchWithRetry(
       `${BASE_URL}/paper/${paperId}/citations?fields=contexts,title&limit=${limit}`,
       { headers: getHeaders() },
-      { maxRetries: 2, baseDelayMs: 1000, timeoutMs: 8000 }
+      { maxRetries: 0, baseDelayMs: 500, timeoutMs: 3500 }
     );
     if (!res.ok) return [];
     const data = await res.json();
@@ -238,15 +239,27 @@ export async function getCitationContexts(
 
 // ─── Get extended paper details (TLDR + contexts + references summary) ───
 
+/** Accept only real Semantic Scholar 40-char hex IDs or DOIs (reject OpenAlex URLs etc.) */
+function toS2PaperIdentifier(identifier: string): string | null {
+  const clean = identifier.trim();
+  if (!clean || clean.startsWith("http://") || clean.startsWith("https://")) return null;
+  if (clean.startsWith("10.")) return `DOI:${encodeURIComponent(clean)}`;
+  if (/^[0-9a-f]{40}$/i.test(clean)) return clean;
+  return null;
+}
+
 export async function getExtendedPaperInfo(
-  identifier: string // DOI or S2 paper ID
+  identifier: string // DOI or S2 40-char hex paper ID
 ): Promise<{ tldr?: string; abstract?: string; contexts: string[] } | null> {
+  const s2Id = toS2PaperIdentifier(identifier);
+  if (!s2Id) return null;
+
   try {
-    const prefix = identifier.startsWith("10.") ? "DOI:" : "";
+    await acquireS2Slot();
     const res = await fetchWithRetry(
-      `${BASE_URL}/paper/${prefix}${encodeURIComponent(identifier)}?fields=abstract,tldr`,
+      `${BASE_URL}/paper/${s2Id}?fields=abstract,tldr`,
       { headers: getHeaders() },
-      { maxRetries: 2, baseDelayMs: 1000, timeoutMs: 8000 }
+      { maxRetries: 0, baseDelayMs: 500, timeoutMs: 3500 }
     );
     if (!res.ok) return null;
     const data = await res.json();
@@ -254,7 +267,7 @@ export async function getExtendedPaperInfo(
     const tldr = (data.tldr as { text?: string })?.text;
     const abstract = data.abstract as string | undefined;
 
-    // Fetch citation contexts in parallel
+    // Fetch citation contexts (spaced via acquireS2Slot so zero 429 burst)
     const contexts = paperId ? await getCitationContexts(paperId, 5) : [];
 
     return { tldr, abstract, contexts };

@@ -1049,7 +1049,7 @@ export async function smartSearch(
   let relevanceScored = false;
 
   if (enableRelevanceScoring && papers.length > 0) {
-    onProgress?.("score", `AI 摘要快速评分: 0/${papers.length} 篇...`);
+    onProgress?.("score-prep", `准备对 ${papers.length} 篇文献进行 AI 深度相关性评分与四维评价...`);
     try {
       scoredPapers = await scoreRelevance(papers, input, plan.translatedInput, "deepseek-fast",
         (scored, total) => onProgress?.("score", `AI 摘要快速评分: ${scored}/${total} 篇...`),

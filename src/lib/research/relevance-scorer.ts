@@ -196,39 +196,59 @@ export async function scoreRelevance(
   // Always use deepseek-fast for scoring — fastest structured extraction model
   const scoringProvider: AIProvider = "deepseek-fast";
 
-  // Enrich papers with S2 citation contexts (parallel, non-blocking)
-  // This gives us insight into what other papers say about each paper
+  // Enrich abstract-poor high-impact papers with targeted S2 citation contexts.
+  // Note: full-batch abstracts + TL;DRs were ALREADY fetched in 1 request via batchLookupS2
+  // during enrichment. Here we only supplement up to 4 high-citation papers that STILL lack
+  // a complete abstract (<150 chars) and carry a valid DOI or 40-char S2 ID — strictly spaced
+  // via acquireS2Slot with a 3.5s cap so we improve scoring quality on abstract-less landmark
+  // papers WITHOUT triggering a 20-way S2 429 storm or freezing "0/N" for 10 seconds.
   try {
     const { getExtendedPaperInfo } = await import("@/lib/sources/semantic-scholar");
-    const needContext = papers.filter(p =>
-      (p.doi || p.externalId) && !(p as any).fullText
-    ).slice(0, 20); // Top 20 papers (reduced from 40 to avoid S2 429 rate limits)
+    const getValidS2Id = (p: UnifiedPaper): string | null => {
+      if (p.source === "semantic_scholar" && p.externalId && /^[0-9a-f]{40}$/i.test(p.externalId)) {
+        return p.externalId;
+      }
+      if (p.doi && p.doi.startsWith("10.")) return p.doi;
+      return null;
+    };
 
-    if (needContext.length > 0) {
-      console.log(`[relevance-scorer] Fetching citation contexts for ${needContext.length} papers...`);
-      const contextPromises = needContext.map(async (paper) => {
-        const id = paper.externalId || paper.doi!;
-        const info = await getExtendedPaperInfo(id).catch(() => null);
-        if (info) {
-          const p = paper as any;
-          if (info.contexts.length > 0) {
-            p._citationContexts = info.contexts;
-          }
-          if (info.tldr && (!paper.abstract || info.tldr.length > paper.abstract.length * 0.5)) {
-            p._tldr = info.tldr;
-          }
-        }
-      });
-      // 10s timeout — citation contexts are nice-to-have, not critical
+    const needContext = papers
+      .filter((p) => {
+        const hasShortAbstract = !p.abstract || p.abstract.length < 150;
+        return hasShortAbstract && !(p as any).fullText && getValidS2Id(p) !== null;
+      })
+      .sort((a, b) => b.citationCount - a.citationCount)
+      .slice(0, 4);
+
+    if (needContext.length > 0 && !signal?.aborted) {
+      console.log(`[relevance-scorer] Supplementing S2 citation contexts for ${needContext.length} abstract-poor papers...`);
       let ctxTimer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        Promise.all(contextPromises).finally(() => { if (ctxTimer) clearTimeout(ctxTimer); }),
-        new Promise<void>((resolve) => { ctxTimer = setTimeout(resolve, 10000); }),
+        (async () => {
+          for (const paper of needContext) {
+            if (signal?.aborted) break;
+            const id = getValidS2Id(paper);
+            if (!id) continue;
+            const info = await getExtendedPaperInfo(id).catch(() => null);
+            if (info) {
+              const p = paper as any;
+              if (info.contexts.length > 0) p._citationContexts = info.contexts;
+              if (info.tldr && !p._tldr) p._tldr = info.tldr;
+              if (info.abstract && info.abstract.length > (paper.abstract?.length ?? 0)) {
+                paper.abstract = info.abstract;
+              }
+            }
+          }
+        })().finally(() => { if (ctxTimer) clearTimeout(ctxTimer); }),
+        new Promise<void>((resolve) => { ctxTimer = setTimeout(resolve, 3500); }),
       ]);
     }
   } catch (err) {
     console.error("[relevance-scorer] Citation context fetch failed:", err);
   }
+
+  // Emit 0/N right as DeepSeek scoring actually starts so the UI progresses within ~1-2s
+  onProgress?.(0, papers.length);
 
   console.log(
     `[relevance-scorer] Scoring ${papers.length} papers (${scoringProvider}, single mode, ` +

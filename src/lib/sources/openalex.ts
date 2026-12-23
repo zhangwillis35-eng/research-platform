@@ -1,7 +1,71 @@
 import type { UnifiedPaper, SearchOptions, SearchResult } from "./types";
 import { fetchWithRetry } from "@/lib/retry-fetch";
+import { getEnv } from "@/lib/env";
 
 const BASE_URL = "https://api.openalex.org";
+
+/**
+ * Attach OpenAlex authentication/polite-pool params (`api_key` for 10x free daily quota
+ * $1/day = 10,000 credits; `mailto` for polite pool).
+ */
+export function appendOpenAlexAuth(params: URLSearchParams): void {
+  const apiKey = getEnv("OPENALEX_API_KEY");
+  if (apiKey) params.set("api_key", apiKey);
+  const email = getEnv("OPENALEX_EMAIL");
+  if (email) params.set("mailto", email);
+}
+
+/**
+ * Batch-fetch abstracts from OpenAlex by DOI using `filter=doi:...` (1 credit = $0.0001
+ * for up to 50 papers, vs 10 credits per single `search=` call — 500x more credit-efficient
+ * and exact DOI-matched with zero false title collisions).
+ */
+export async function batchLookupOpenAlexAbstracts(
+  dois: string[]
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  const cleanDois = [...new Set(
+    dois
+      .map((d) => d.trim().replace(/^https?:\/\/(dx\.)?doi\.org\//i, ""))
+      .filter((d) => d.startsWith("10."))
+  )];
+  if (cleanDois.length === 0) return result;
+
+  const BATCH_SIZE = 50;
+  for (let i = 0; i < cleanDois.length; i += BATCH_SIZE) {
+    const batch = cleanDois.slice(i, i + BATCH_SIZE);
+    const filterVal = batch.map((d) => `https://doi.org/${d}`).join("|");
+    const params = new URLSearchParams({
+      filter: `doi:${filterVal}`,
+      per_page: String(batch.length),
+      select: "doi,abstract_inverted_index",
+    });
+    appendOpenAlexAuth(params);
+
+    try {
+      const res = await fetchWithRetry(
+        `${BASE_URL}/works?${params}`,
+        { headers: { Accept: "application/json" } },
+        { maxRetries: 0, timeoutMs: 6000 }
+      );
+      if (!res.ok) break; // stop on 429/error without wasting calls
+      const data = await res.json();
+      for (const w of data.results ?? []) {
+        const doiRaw = w.doi as string | undefined;
+        if (!doiRaw) continue;
+        const abs = invertedIndexToText(w.abstract_inverted_index);
+        if (abs && abs.length > 30) {
+          const normDoi = doiRaw.replace(/^https?:\/\/(dx\.)?doi\.org\//i, "").toLowerCase();
+          result.set(normDoi, abs);
+        }
+      }
+    } catch {
+      break;
+    }
+  }
+
+  return result;
+}
 
 /**
  * OpenAlex `search=` performs full-text / title-abstract keyword matching and
@@ -51,11 +115,8 @@ export async function searchOpenAlex(
       "id,doi,title,display_name,publication_year,cited_by_count,referenced_works_count,authorships,primary_location,abstract_inverted_index,open_access,topics",
   });
 
-  // polite pool: add email for better rate limits
-  const email = (await import("@/lib/env")).getEnv("OPENALEX_EMAIL");
-  if (email) {
-    params.set("mailto", email);
-  }
+  // Attach OPENALEX_API_KEY (10x daily quota) and/or OPENALEX_EMAIL (polite pool)
+  appendOpenAlexAuth(params);
 
   const res = await fetchWithRetry(
     `${BASE_URL}/works?${params}`,
@@ -124,8 +185,7 @@ export async function searchOpenAlexTopVenues(
       "id,doi,title,display_name,publication_year,cited_by_count,referenced_works_count,authorships,primary_location,abstract_inverted_index,open_access,topics",
   });
 
-  const email = (await import("@/lib/env")).getEnv("OPENALEX_EMAIL");
-  if (email) params.set("mailto", email);
+  appendOpenAlexAuth(params);
 
   try {
     const res = await fetchWithRetry(
@@ -297,8 +357,14 @@ export async function searchOpenAlexByJournals(
     await Promise.all(
       unknownJournals.map(async (name) => {
         try {
+          const srcParams = new URLSearchParams({
+            search: name,
+            per_page: "1",
+            select: "id",
+          });
+          appendOpenAlexAuth(srcParams);
           const res = await fetch(
-            `${BASE_URL}/sources?search=${encodeURIComponent(name)}&per_page=1&select=id`,
+            `${BASE_URL}/sources?${srcParams}`,
             { signal: AbortSignal.timeout(5000) }
           );
           if (!res.ok) return;
@@ -333,8 +399,7 @@ export async function searchOpenAlexByJournals(
         select: "id,doi,title,display_name,publication_year,cited_by_count,referenced_works_count,authorships,primary_location,abstract_inverted_index,open_access,topics",
       });
 
-      const email = (await import("@/lib/env")).getEnv("OPENALEX_EMAIL");
-      if (email) params.set("mailto", email);
+      appendOpenAlexAuth(params);
 
       const res = await fetch(`${BASE_URL}/works?${params}`, {
         signal: AbortSignal.timeout(12000),

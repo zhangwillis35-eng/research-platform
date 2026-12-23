@@ -175,21 +175,46 @@ export function getJournalMetadata(venue: string | undefined | null): JournalMet
 
 // ─── OpenAlex fallback for truly unknown journals ──
 
+// Process-level cache so repeated searches don't re-query the same journals against OpenAlex
+const oaJournalCache = new Map<string, Partial<JournalMetadata>>();
+let oaJournalCooldownUntil = 0;
+
 export async function enrichVenueFromOpenAlex(
   venue: string
 ): Promise<Partial<JournalMetadata>> {
+  const key = normalize(venue);
+  if (!key) return {};
+  if (oaJournalCache.has(key)) return oaJournalCache.get(key)!;
+  if (Date.now() < oaJournalCooldownUntil) return {};
+
   try {
+    const { appendOpenAlexAuth } = await import("./openalex");
+    const params = new URLSearchParams({
+      search: venue,
+      per_page: "1",
+      select: "display_name,summary_stats,h_index,is_oa",
+    });
+    appendOpenAlexAuth(params);
     const res = await fetch(
-      `https://api.openalex.org/sources?search=${encodeURIComponent(venue)}&per_page=1&select=display_name,summary_stats,h_index,is_oa`,
+      `https://api.openalex.org/sources?${params}`,
       { signal: AbortSignal.timeout(4000) }
     );
+    if (res.status === 429) {
+      oaJournalCooldownUntil = Date.now() + 10 * 60 * 1000;
+      return {};
+    }
     if (!res.ok) return {};
     const data = await res.json();
     const source = data.results?.[0];
-    if (!source) return {};
+    if (!source) {
+      oaJournalCache.set(key, {});
+      return {};
+    }
     const ifVal = source.summary_stats?.["2yr_mean_citedness"];
-    if (ifVal && ifVal > 100) return {}; // filter anomalies
-    return { impactFactor: ifVal ? Math.round(ifVal * 10) / 10 : undefined };
+    const result: Partial<JournalMetadata> =
+      ifVal && ifVal <= 100 ? { impactFactor: Math.round(ifVal * 10) / 10 } : {};
+    oaJournalCache.set(key, result);
+    return result;
   } catch {
     return {};
   }
@@ -200,12 +225,26 @@ export async function batchEnrichJournals(
 ): Promise<Map<string, Partial<JournalMetadata>>> {
   const results = new Map<string, Partial<JournalMetadata>>();
   const unknowns = venues.filter((v) => !findInRecord(v, JOURNAL_IF));
-  const unique = [...new Set(unknowns)].slice(0, 10);
-  await Promise.all(
-    unique.map(async (venue) => {
-      const meta = await enrichVenueFromOpenAlex(venue);
-      results.set(venue, meta);
-    })
-  );
+  const unique = [...new Set(unknowns)];
+
+  // Return cached entries immediately without hitting OpenAlex
+  const toFetch: string[] = [];
+  for (const venue of unique) {
+    const key = normalize(venue);
+    if (oaJournalCache.has(key)) {
+      results.set(venue, oaJournalCache.get(key)!);
+    } else if (toFetch.length < 5 && Date.now() >= oaJournalCooldownUntil) {
+      toFetch.push(venue);
+    }
+  }
+
+  if (toFetch.length > 0) {
+    await Promise.all(
+      toFetch.map(async (venue) => {
+        const meta = await enrichVenueFromOpenAlex(venue);
+        results.set(venue, meta);
+      })
+    );
+  }
   return results;
 }

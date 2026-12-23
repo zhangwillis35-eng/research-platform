@@ -221,7 +221,15 @@ class BackgroundSearchManager {
               this.notify();
             } else if (evt.type === "done") {
               // Merge stats/keywords from done event into accumulated result
-              if (this.state.result && evt.stats) {
+              // Ensure 0-paper searches (no papers_chunk emitted) still resolve cleanly
+              if (!this.state.result) {
+                this.state.result = {
+                  papers: [],
+                  stats: evt.stats ?? null,
+                  plan: evt.plan ?? null,
+                  keywords: [],
+                };
+              } else if (evt.stats) {
                 this.state.result.stats = evt.stats;
                 this.state.result.plan = evt.plan;
               }

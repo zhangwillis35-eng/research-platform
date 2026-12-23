@@ -1,6 +1,6 @@
 import type { UnifiedPaper, SearchOptions, SearchResult } from "./types";
 import { searchSemanticScholar, batchLookupS2 } from "./semantic-scholar";
-import { searchOpenAlex, searchOpenAlexTopVenues } from "./openalex";
+import { searchOpenAlex, searchOpenAlexTopVenues, batchLookupOpenAlexAbstracts, appendOpenAlexAuth } from "./openalex";
 import { searchGoogleScholar } from "./google-scholar";
 import { searchArxiv } from "./arxiv";
 import { searchCORE } from "./core";
@@ -191,6 +191,11 @@ export async function enrichPapersBatch(papers: UnifiedPaper[]): Promise<Unified
         if (s2.abstract && s2.abstract.length > (paper.abstract?.length ?? 0)) {
           paper.abstract = s2.abstract;
         }
+        // Preserve S2 AI TL;DR from the single batch call for downstream relevance scoring
+        const s2Tldr = (s2.rawMetadata as { tldr?: { text?: string } } | undefined)?.tldr?.text;
+        if (s2Tldr) {
+          (paper as unknown as Record<string, unknown>)._tldr = s2Tldr;
+        }
         if (!paper.doi && s2.doi) paper.doi = s2.doi;
         if (!paper.openAccessPdf && s2.openAccessPdf) paper.openAccessPdf = s2.openAccessPdf;
         if (!paper.pdfUrl && s2.pdfUrl) paper.pdfUrl = s2.pdfUrl;
@@ -305,6 +310,9 @@ async function enrichAbstracts(needAbstract: UnifiedPaper[]): Promise<void> {
           if (!data) continue;
           const s2Abstract = data.abstract as string | undefined;
           const s2Tldr = (data.tldr as { text?: string } | undefined)?.text;
+          if (s2Tldr) {
+            (s2Papers[i] as unknown as Record<string, unknown>)._tldr = s2Tldr;
+          }
           const best = s2Abstract ?? s2Tldr;
           if (best && best.length > (s2Papers[i].abstract?.length ?? 0)) {
             s2Papers[i].abstract = best;
@@ -313,36 +321,60 @@ async function enrichAbstracts(needAbstract: UnifiedPaper[]): Promise<void> {
       } catch { /* skip */ }
     })(),
 
-    // Pass 3: OpenAlex (title search, inverted index)
-    Promise.all(
-      needAbstract.slice(0, 25).map(async (paper) => {
+    // Pass 3: OpenAlex — batch DOI filter (up to 50 papers in 1 call costing 1 credit,
+    // exact DOI match!) + at most 3 high-citation no-DOI title lookups (avoids burning
+    // 250 OpenAlex daily credits per search while achieving higher abstract coverage).
+    (async () => {
+      const withDoi = needAbstract.filter((p) => p.doi);
+      if (withDoi.length > 0) {
         try {
-          const params = new URLSearchParams({
-            search: paper.title.slice(0, 120),
-            per_page: "1",
-            select: "abstract_inverted_index,title",
-          });
-          const oaEmail = getEnv("OPENALEX_EMAIL");
-          if (oaEmail) params.set("mailto", oaEmail);
-          const res = await fetch(`https://api.openalex.org/works?${params}`, {
-            signal: AbortSignal.timeout(5000),
-          });
-          if (!res.ok) return;
-          const data = await res.json();
-          const work = data.results?.[0];
-          if (!work?.abstract_inverted_index) return;
-          const entries: [string, number[]][] = Object.entries(work.abstract_inverted_index);
-          const words: string[] = [];
-          for (const [word, positions] of entries) {
-            for (const pos of positions as number[]) words[pos] = word;
-          }
-          const oaAbstract = words.join(" ").trim();
-          if (oaAbstract.length > (paper.abstract?.length ?? 0)) {
-            paper.abstract = oaAbstract;
+          const oaAbsMap = await batchLookupOpenAlexAbstracts(
+            withDoi.slice(0, 100).map((p) => p.doi!)
+          );
+          for (const paper of withDoi) {
+            const key = paper.doi!.replace(/^https?:\/\/(dx\.)?doi\.org\//i, "").toLowerCase();
+            const oaAbstract = oaAbsMap.get(key);
+            if (oaAbstract && oaAbstract.length > (paper.abstract?.length ?? 0)) {
+              paper.abstract = oaAbstract;
+            }
           }
         } catch { /* skip */ }
-      })
-    ),
+      }
+
+      const noDoiTop = needAbstract
+        .filter((p) => !p.doi && (!p.abstract || p.abstract.length < 100))
+        .sort((a, b) => b.citationCount - a.citationCount)
+        .slice(0, 3);
+
+      await Promise.all(
+        noDoiTop.map(async (paper) => {
+          try {
+            const params = new URLSearchParams({
+              search: paper.title.slice(0, 120),
+              per_page: "1",
+              select: "abstract_inverted_index,title",
+            });
+            appendOpenAlexAuth(params);
+            const res = await fetch(`https://api.openalex.org/works?${params}`, {
+              signal: AbortSignal.timeout(5000),
+            });
+            if (!res.ok) return;
+            const data = await res.json();
+            const work = data.results?.[0];
+            if (!work?.abstract_inverted_index) return;
+            const entries: [string, number[]][] = Object.entries(work.abstract_inverted_index);
+            const words: string[] = [];
+            for (const [word, positions] of entries) {
+              for (const pos of positions as number[]) words[pos] = word;
+            }
+            const oaAbstract = words.join(" ").trim();
+            if (oaAbstract.length > (paper.abstract?.length ?? 0)) {
+              paper.abstract = oaAbstract;
+            }
+          } catch { /* skip */ }
+        })
+      );
+    })(),
 
     // Pass 4: Springer direct HTML access (Springer doesn't block server fetch)
     // Other publishers (Elsevier/Wiley/T&F) return 403 — don't waste time on them
