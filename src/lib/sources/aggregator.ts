@@ -52,9 +52,9 @@ export async function searchAllSourcesRaw(
     ? FREE_SOURCES
     : (options.sources ?? DEFAULT_SOURCES);
 
-  // If explicit sources are passed (e.g. ["google_scholar"] only), skip extra sources
-  const isExplicitSources = !!options.sources;
-  const skipExtras = isExplicitSources && !sources.includes("semantic_scholar");
+  // Skip extra sources when caller narrows `sources` or sets `freeOnly`
+  // (smartSearch calls searchExtraSources() explicitly once in parallel).
+  const skipExtras = !!options.sources || !!options.freeOnly;
 
   const emptyResult = (source: UnifiedPaper["source"]): SearchResult => ({
     papers: [],
@@ -70,43 +70,16 @@ export async function searchAllSourcesRaw(
             console.error(`[${source}] search failed:`, err.message);
             return emptyResult(source);
           }),
-          10000,
+          22000,
           emptyResult(source)
         )
       )
     ),
   ];
 
-  // Extra sources — only for non-freeOnly calls (GS queries). Skip for free-source queries
-  // to avoid 70+ API calls (7 queries × 10 sources each = way too slow)
+  // Extra sources — only for non-freeOnly calls when not explicitly narrowed.
   if (!skipExtras && !options.freeOnly) {
-    const fallbackOa: SearchResult = { papers: [], total: 0, source: "openalex" };
-    const extraPromises = Promise.all([
-      withTimeout(searchArxiv({ ...options, limit: Math.min(options.limit ?? 10, 10) }).catch(() => fallbackOa), 7000, fallbackOa),
-      withTimeout(searchCORE(options.query, Math.min(options.limit ?? 10, 10)).catch(() => fallbackOa), 7000, fallbackOa),
-      withTimeout(searchWoS(options.query, Math.min(options.limit ?? 10, 10)).catch(() => fallbackOa), 7000, fallbackOa),
-      // Targeted search for Nature/Science/top-tier journals
-      withTimeout(
-        searchOpenAlexTopVenues(options.query, {
-          yearFrom: options.yearFrom,
-          yearTo: options.yearTo,
-          limit: 15,
-        }).then(papers => ({
-          papers, total: papers.length, source: "openalex" as const,
-        })).catch(() => fallbackOa),
-        7000,
-        fallbackOa
-      ),
-      // PubMed — biomedical + many Nature/Science papers
-      withTimeout(searchPubMed({ query: options.query, limit: 15, yearFrom: options.yearFrom, yearTo: options.yearTo }).catch(() => fallbackOa), 7000, fallbackOa),
-      // DBLP — CS/IS papers
-      withTimeout(searchDBLP(options.query, 10).catch(() => fallbackOa), 7000, fallbackOa),
-      // bioRxiv/medRxiv — preprints
-      withTimeout(searchBioRxiv(options.query, 10).catch(() => fallbackOa), 7000, fallbackOa),
-      // CrossRef — authoritative DOI/metadata
-      withTimeout(searchCrossRef({ query: options.query, limit: 15, yearFrom: options.yearFrom, yearTo: options.yearTo }).catch(() => fallbackOa), 7000, fallbackOa),
-    ]);
-    promises.push(extraPromises);
+    promises.push(fetchExtraSourcesList(options));
   }
 
   const [results, extras] = await Promise.all(promises);
@@ -121,6 +94,49 @@ export async function searchAllSourcesRaw(
   const deduplicated = deduplicatePapers(allPapers);
 
   return { papers: deduplicated, results };
+}
+
+async function fetchExtraSourcesList(options: SearchOptions): Promise<SearchResult[]> {
+  const fallbackOa: SearchResult = { papers: [], total: 0, source: "openalex" };
+  return Promise.all([
+    withTimeout(searchArxiv({ ...options, limit: Math.min(options.limit ?? 15, 20) }).catch(() => fallbackOa), 8000, fallbackOa),
+    withTimeout(searchCORE(options.query, Math.min(options.limit ?? 10, 15)).catch(() => fallbackOa), 8000, fallbackOa),
+    withTimeout(searchWoS(options.query, Math.min(options.limit ?? 10, 15)).catch(() => fallbackOa), 8000, fallbackOa),
+    // Targeted search for Nature/Science/top-tier journals
+    withTimeout(
+      searchOpenAlexTopVenues(options.query, {
+        yearFrom: options.yearFrom,
+        yearTo: options.yearTo,
+        limit: 20,
+      }).then((papers) => ({
+        papers, total: papers.length, source: "openalex" as const,
+      })).catch(() => fallbackOa),
+      8000,
+      fallbackOa
+    ),
+    // PubMed — biomedical + many Nature/Science papers
+    withTimeout(searchPubMed({ query: options.query, limit: 15, yearFrom: options.yearFrom, yearTo: options.yearTo }).catch(() => fallbackOa), 8000, fallbackOa),
+    // DBLP — CS/IS papers
+    withTimeout(searchDBLP(options.query, 15).catch(() => fallbackOa), 8000, fallbackOa),
+    // bioRxiv/medRxiv — preprints
+    withTimeout(searchBioRxiv(options.query, 10).catch(() => fallbackOa), 8000, fallbackOa),
+    // CrossRef — authoritative DOI/metadata
+    withTimeout(searchCrossRef({ query: options.query, limit: 20, yearFrom: options.yearFrom, yearTo: options.yearTo }).catch(() => fallbackOa), 8000, fallbackOa),
+  ]);
+}
+
+/**
+ * Search supplementary academic sources in parallel (arXiv, Top Venues, CrossRef,
+ * PubMed, DBLP, bioRxiv, CORE, WoS). Invoked once per smartSearch run alongside
+ * Google Scholar / OpenAlex / Semantic Scholar.
+ */
+export async function searchExtraSources(
+  options: SearchOptions
+): Promise<{ papers: UnifiedPaper[]; results: SearchResult[] }> {
+  const extras = await fetchExtraSourcesList(options);
+  const nonEmpty = extras.filter((r) => r.papers.length > 0);
+  const deduplicated = deduplicatePapers(nonEmpty.flatMap((r) => r.papers));
+  return { papers: deduplicated, results: nonEmpty };
 }
 
 /**

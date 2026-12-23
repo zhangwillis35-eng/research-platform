@@ -70,7 +70,13 @@ export async function checkStormAvailable(): Promise<{
   error?: string;
 }> {
   try {
-    await runPython(["-c", "import litellm; print('ok')"], undefined, 10000);
+    // Use importlib.util.find_spec instead of `import litellm` — importing litellm cold
+    // takes >10s inside Alpine Docker and falsely triggers timeout even when installed.
+    await runPython(
+      ["-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('litellm') else 1)"],
+      undefined,
+      10000
+    );
     return { available: true };
   } catch {
     return {

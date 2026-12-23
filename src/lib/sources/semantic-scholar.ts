@@ -47,13 +47,61 @@ function mapPaper(p: Record<string, unknown>): UnifiedPaper {
 
 // ─── Basic search ──────────────────────────────
 
+// Semantic Scholar enforces ~1 req/sec rate limit on standard keys / unauthenticated calls.
+// Space concurrent search calls so parallel smart-search queries don't burst into HTTP 429.
+let s2QueueTail: Promise<void> = Promise.resolve();
+let s2LastCallAt = 0;
+
+async function acquireS2Slot(): Promise<void> {
+  const minIntervalMs = getEnv("SEMANTIC_SCHOLAR_API_KEY") ? 1050 : 1200;
+  const prev = s2QueueTail;
+  let release!: () => void;
+  s2QueueTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  const wait = Math.max(0, s2LastCallAt + minIntervalMs - Date.now());
+  if (wait > 0) {
+    await new Promise((r) => setTimeout(r, wait));
+  }
+  s2LastCallAt = Date.now();
+  release();
+}
+
+/**
+ * Semantic Scholar `/paper/search` uses plain keyword relevance search and
+ * degrades or fails on nested boolean `(A OR B) AND (C OR D)` strings.
+ */
+function sanitizeS2Query(query: string): string {
+  const cleaned = query
+    .replace(/[()"]/g, " ")
+    .replace(/\b(AND|OR|NOT)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  // Deduplicate repeated words while keeping order, cap at ~12 words / 160 chars
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const w of cleaned.split(" ")) {
+    const low = w.toLowerCase();
+    if (!low || seen.has(low)) continue;
+    seen.add(low);
+    words.push(w);
+    if (words.length >= 12) break;
+  }
+  return words.join(" ").slice(0, 160);
+}
+
 export async function searchSemanticScholar(
   options: SearchOptions
 ): Promise<SearchResult> {
   const { query, limit = 20, yearFrom, yearTo } = options;
+  const cleanQuery = sanitizeS2Query(query);
+  if (!cleanQuery) {
+    return { papers: [], total: 0, source: "semantic_scholar" };
+  }
 
   const params = new URLSearchParams({
-    query,
+    query: cleanQuery,
     limit: String(Math.min(limit, 100)), // S2 supports up to 100
     fields: FIELDS,
     // Use S2 default relevance ranking — sort=citationCount:desc returns
@@ -67,10 +115,12 @@ export async function searchSemanticScholar(
     params.set("year", `${from}-${to}`);
   }
 
+  await acquireS2Slot();
+
   const res = await fetchWithRetry(
     `${BASE_URL}/paper/search?${params}`,
     { headers: getHeaders() },
-    { maxRetries: 1, baseDelayMs: 1000, maxDelayMs: 5000, retryOn: [429, 500, 502, 503], timeoutMs: 8000 }
+    { maxRetries: 2, baseDelayMs: 1200, maxDelayMs: 4000, retryOn: [429, 500, 502, 503], timeoutMs: 10000 }
   );
 
   if (!res.ok) {

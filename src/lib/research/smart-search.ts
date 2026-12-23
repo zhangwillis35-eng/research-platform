@@ -9,7 +9,7 @@
  */
 import { callAI } from "@/lib/ai";
 import type { AIProvider } from "@/lib/ai";
-import { searchAllSourcesRaw, enrichPapersBatch } from "@/lib/sources/aggregator";
+import { searchAllSourcesRaw, searchExtraSources, enrichPapersBatch } from "@/lib/sources/aggregator";
 import { searchOpenAlexByJournals } from "@/lib/sources/openalex";
 import { FT50_JOURNALS, UTD24_JOURNALS } from "@/lib/sources/journal-rankings";
 import type { SearchResult } from "@/lib/sources/types";
@@ -242,7 +242,7 @@ For RELATIONAL queries:
 - Include the full relationship as one term (e.g. "ESG corporate innovation")
 - Include each variable separately for broader coverage
 
-STEP 4 — SYNONYMS (CRITICAL — most important step): For each key term, list 10-15 English synonyms and semantically related terms. Be MAXIMALLY EXHAUSTIVE — cover ALL 8 dimensions below:
+STEP 4 — SYNONYMS (CRITICAL — most important step): For each key term, list 5-8 high-signal English synonyms and semantically related terms covering diverse dimensions below:
 
 Dimension 1: DIRECT SYNONYMS — exact same concept, different wording
   e.g. "AI washing" → "AI greenwashing", "artificial intelligence washing"
@@ -274,7 +274,7 @@ Dimension 8: HISTORICAL/FOUNDATIONAL terms — how the concept was referred to b
 CRITICAL RULES:
 - For Chinese concepts, ALWAYS include the MOST FORMAL English academic term, not just literal translation
 - Think: "What would a Nature/Science paper title say?" — use THAT term
-- Each key term MUST have at least 10 synonyms covering at least 5 of the 8 dimensions above
+- Each key term MUST have 5-8 high-value synonyms covering multiple dimensions above (concise, no padding)
 - Missing a synonym = missing a landmark paper from a top journal
 - For emerging topics (2023+), include BOTH the new term AND the older terms the concept was known by
 - For RELATIONAL/TOPICAL queries with two concepts (A与B), generate synonyms for BOTH directions:
@@ -419,6 +419,7 @@ export async function buildSmartSearchPlan(
       jsonMode: true,
       noThinking: true,
       temperature: 0,
+      maxTokens: 8192,
       signal,
     });
 
@@ -483,17 +484,56 @@ export async function smartSearch(
   const isUnlimited = limit >= 999;
   const precisionQueries = plan.precisionQueries.slice(0, isUnlimited ? 15 : 8);
   const broadQueries = plan.broadQueries.slice(0, isUnlimited ? 8 : 5);
+  const truncate = (s: string, max: number) => (s.length > max ? s.slice(0, max - 3) + "..." : s);
 
-  let allResults: Array<{ papers: UnifiedPaper[]; results: SearchResult[] }>;
+  /** Join queries with OR while staying under Google Scholar's ~240-char effective limit. */
+  const buildCompactScholarQuery = (queries: string[], maxLen = 230): string => {
+    let out = "";
+    for (const q of queries) {
+      const clean = q.trim();
+      if (!clean) continue;
+      if (!out) {
+        out = clean.length <= maxLen ? clean : clean.slice(0, maxLen).replace(/\s+\S*$/, "");
+      } else if (out.length + 4 + clean.length <= maxLen) {
+        out = `${out} OR ${clean}`;
+      } else {
+        break;
+      }
+    }
+    return out;
+  };
+
+  /** Build a compact broad query for Google Scholar using keyTerms + top synonyms (<=230 chars). */
+  const buildCompactBroadScholarQuery = (maxLen = 230): string => {
+    const terms = plan.keyTerms.slice(0, 3);
+    if (terms.length === 0) return buildCompactScholarQuery(broadQueries, maxLen);
+    // For multi-concept queries, combine each keyTerm with 1-2 top synonyms
+    const groups: string[] = [];
+    for (const term of terms) {
+      const syns = (plan.synonyms?.[term] ?? []).slice(0, 2);
+      const groupTerms = [term, ...syns].map((t) => `"${t}"`).join(" OR ");
+      groups.push(syns.length > 0 ? `(${groupTerms})` : `"${term}"`);
+    }
+    let out = "";
+    for (const g of groups) {
+      const next = out ? `${out} OR ${g}` : g;
+      if (next.length > maxLen) break;
+      out = next;
+    }
+    return out || buildCompactScholarQuery(broadQueries, maxLen);
+  };
+
+  type LabeledResult = { label: string; papers: UnifiedPaper[]; results: SearchResult[] };
+  let allResults: LabeledResult[];
 
   if (journalLang === "zh") {
     // ── Chinese mode: CNKI + Google Scholar + OpenAlex + Semantic Scholar ──
     const { searchCNKI } = await import("@/lib/sources/cnki");
 
-    // Use top 4 queries for CNKI, top 2 for free sources
+    // Use top 4 queries for CNKI, top 3 for free sources
     const cnkiQueries = [...precisionQueries.slice(0, 2), ...broadQueries.slice(0, 2)];
     const freeQueries = [...precisionQueries.slice(0, 2), ...broadQueries.slice(0, 1)];
-    const gsChineseQuery = cnkiQueries.join(" OR ");
+    const gsChineseQuery = buildCompactScholarQuery(cnkiQueries, 220);
 
     // Also prepare English translation for OpenAlex/S2 (they index Chinese papers with English metadata)
     const translatedQuery = plan.translatedInput || input;
@@ -501,132 +541,186 @@ export async function smartSearch(
     const totalQ = cnkiQueries.length + freeQueries.length + 2;
     onProgress?.("search", `中文检索：CNKI + Google Scholar + OpenAlex + S2（${totalQ} 个查询）...`);
 
-    // Per-source timeout wrapper — each source gets 60s
-    type RawResultZh = { papers: UnifiedPaper[]; results: SearchResult[] };
-    const emptyZh: RawResultZh = { papers: [], results: [] };
-    const withTimeoutZh = <T>(p: Promise<T>, fallback: T, label: string, ms = 60000): Promise<T> =>
-      Promise.race([
-        p,
-        new Promise<T>((resolve) => setTimeout(() => {
-          console.warn(`[smart-search] ${label} timed out after ${ms / 1000}s`);
-          resolve(fallback);
-        }, ms)),
+    const withTimeoutZh = <T>(p: Promise<T>, fallback: T, label: string, ms = 60000): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout>;
+      return Promise.race([
+        p.finally(() => clearTimeout(timer)),
+        new Promise<T>((resolve) => {
+          timer = setTimeout(() => {
+            console.warn(`[smart-search] ${label} timed out after ${ms / 1000}s`);
+            resolve(fallback);
+          }, ms);
+        }),
       ]);
+    };
 
-    const [cnkiResults, gsResults, freeResults, translatedResults] = await Promise.all([
+    const [cnkiResults, gsResult, freeResults, translatedResult] = await Promise.all([
       // CNKI via Serper (site:cnki.net)
       withTimeoutZh(
         Promise.all(
-          cnkiQueries.map((q) =>
-            searchCNKI({ query: q, limit: Math.max(20, limit), yearFrom, yearTo })
-              .then((r) => ({ papers: r.papers, results: [r] as SearchResult[] }))
-              .catch(() => emptyZh)
-          )
+          cnkiQueries.map((q) => {
+            const label = `CNKI: ${truncate(q, 35)}`;
+            return searchCNKI({ query: q, limit: Math.max(20, limit), yearFrom, yearTo })
+              .then((r) => ({ label, papers: r.papers, results: [r] as SearchResult[] }))
+              .catch(() => ({ label, papers: [] as UnifiedPaper[], results: [] as SearchResult[] }));
+          })
         ),
-        [] as RawResultZh[], "CNKI", 60000
+        [] as LabeledResult[], "CNKI", 60000
       ),
       // Google Scholar with Chinese keywords
       withTimeoutZh(
         searchAllSourcesRaw({
           query: gsChineseQuery, limit: Math.max(50, limit), yearFrom, yearTo,
           sources: ["google_scholar"],
-        }).catch(() => emptyZh),
-        emptyZh, "Google Scholar (ZH)", 60000
+        })
+          .then((r) => ({ label: `GS中文: ${truncate(gsChineseQuery, 40)}`, ...r }))
+          .catch(() => ({ label: `GS中文: ${truncate(gsChineseQuery, 40)}`, papers: [] as UnifiedPaper[], results: [] as SearchResult[] })),
+        { label: `GS中文: ${truncate(gsChineseQuery, 40)}`, papers: [] as UnifiedPaper[], results: [] as SearchResult[] },
+        "Google Scholar (ZH)", 60000
       ),
       // OpenAlex + Semantic Scholar with Chinese keywords
       withTimeoutZh(
         Promise.all(
-          freeQueries.map((q) =>
-            searchAllSourcesRaw({ query: q, limit: 20, yearFrom, yearTo, freeOnly: true })
-              .catch(() => emptyZh)
-          )
+          freeQueries.map((q) => {
+            const label = `OA+S2: ${truncate(q, 35)}`;
+            return searchAllSourcesRaw({ query: q, limit: 20, yearFrom, yearTo, freeOnly: true })
+              .then((r) => ({ label, ...r }))
+              .catch(() => ({ label, papers: [] as UnifiedPaper[], results: [] as SearchResult[] }));
+          })
         ),
-        [] as RawResultZh[], "Free sources (ZH)", 60000
+        [] as LabeledResult[], "Free sources (ZH)", 60000
       ),
       // English translation query
       withTimeoutZh(
         searchAllSourcesRaw({ query: translatedQuery, limit: 30, yearFrom, yearTo, freeOnly: true })
-          .catch(() => emptyZh),
-        emptyZh, "Translated query", 45000
+          .then((r) => ({ label: `英文扩展: ${truncate(translatedQuery, 35)}`, ...r }))
+          .catch(() => ({ label: `英文扩展: ${truncate(translatedQuery, 35)}`, papers: [] as UnifiedPaper[], results: [] as SearchResult[] })),
+        { label: `英文扩展: ${truncate(translatedQuery, 35)}`, papers: [] as UnifiedPaper[], results: [] as SearchResult[] },
+        "Translated query", 45000
       ),
     ]);
 
-    allResults = [...(cnkiResults ?? []), ...(gsResults ? [gsResults] : []), ...(freeResults ?? []), ...(translatedResults ? [translatedResults] : [])];
+    allResults = [...cnkiResults, gsResult, ...freeResults, translatedResult];
   } else {
-    // ── English mode: original pipeline ──
-    // Google Scholar: merge all precision queries into 1 call, all broad into 1 call
-    const gsPrecisionQuery = precisionQueries.join(" OR ");
-    const gsBroadQuery = broadQueries.join(" OR ");
-    const gsQueries = [gsPrecisionQuery, gsBroadQuery].filter(Boolean);
-    // Free source queries: 3 precision + 2 broad (exact-phrase focused)
+    // ── English mode: true multi-source parallel search ──
+    // Compact Google Scholar queries (<=230 chars so GS never drops/truncates them)
+    const gsPrecisionQuery = buildCompactScholarQuery(precisionQueries.slice(0, 4), 230);
+    const gsBroadQuery = buildCompactBroadScholarQuery(230);
+    const gsQueryItems: Array<{ label: string; query: string }> = [
+      ...(gsPrecisionQuery ? [{ label: `GS精确: ${truncate(gsPrecisionQuery, 42)}`, query: gsPrecisionQuery }] : []),
+      ...(gsBroadQuery && gsBroadQuery !== gsPrecisionQuery
+        ? [{ label: `GS广度: ${truncate(gsBroadQuery, 42)}`, query: gsBroadQuery }]
+        : []),
+    ];
+
+    // Free source queries: 3 precision + 2 broad.
+    // OpenAlex handles all 5 in parallel; Semantic Scholar runs on top 2 precision + rawSemanticQuery
+    // (throttled in semantic-scholar.ts so zero HTTP 429 burst failures).
     const freeQueries = [...precisionQueries.slice(0, 3), ...broadQueries.slice(0, 2)];
-    // Increase per-query limit to cast a wider net (was ~30, now 50)
-    const freeLimit = Math.max(50, Math.ceil((limit * 4) / (freeQueries.length || 1)));
-    // Raw semantic query (no quotes) — supplementary, catches diverse terminology
+    const freeLimit = Math.min(200, Math.max(50, Math.ceil((limit * 4) / (freeQueries.length || 1))));
     const rawSemanticQuery = plan.translatedInput || input;
 
-    const totalQueries = gsQueries.length + freeQueries.length + 2;
-    onProgress?.("search", `并行检索 ${totalQueries} 个查询...`);
+    const totalQueries = gsQueryItems.length + freeQueries.length + 3;
+    onProgress?.("search", `并行检索 ${totalQueries} 个查询（Google Scholar / OpenAlex / S2 / arXiv / CrossRef / 顶刊等）...`);
 
-    // Run all searches in parallel, each with its own per-source timeout.
-    // Use Promise.allSettled so slow/failed sources don't block others.
-    type RawResult = { papers: UnifiedPaper[]; results: SearchResult[] };
-    const emptyResult: RawResult = { papers: [], results: [] };
-
-    // Per-source timeout wrapper — each source gets 60s to respond
-    const withTimeout = <T>(p: Promise<T>, fallback: T, label: string, ms = 60000): Promise<T> =>
-      Promise.race([
-        p,
-        new Promise<T>((resolve) => setTimeout(() => {
-          console.warn(`[smart-search] ${label} timed out after ${ms / 1000}s`);
-          resolve(fallback);
-        }, ms)),
+    const withTimeout = <T>(p: Promise<T>, fallback: T, label: string, ms = 60000): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout>;
+      return Promise.race([
+        p.finally(() => clearTimeout(timer)),
+        new Promise<T>((resolve) => {
+          timer = setTimeout(() => {
+            console.warn(`[smart-search] ${label} timed out after ${ms / 1000}s`);
+            resolve(fallback);
+          }, ms);
+        }),
       ]);
+    };
 
-    const [gsResults, freeResults, rawResults, broadOAResults] = await Promise.all([
-      // Google Scholar (with extras like arXiv, CORE, etc.)
+    const [gsResults, freeResults, rawResult, broadOAResult, extraResult] = await Promise.all([
+      // 1. Google Scholar (parallel page fetching inside searchGoogleScholar)
       withTimeout(
         Promise.all(
-          gsQueries.map((q) =>
+          gsQueryItems.map(({ label, query }) =>
             searchAllSourcesRaw({
-              query: q, limit: Math.max(50, limit), yearFrom, yearTo,
+              query, limit: Math.max(50, Math.min(limit, 100)), yearFrom, yearTo,
               sources: ["google_scholar"],
-            }).catch(() => emptyResult)
+            })
+              .then((r) => ({ label, ...r }))
+              .catch(() => ({ label, papers: [] as UnifiedPaper[], results: [] as SearchResult[] }))
           )
         ),
-        [] as RawResult[], "Google Scholar", 60000
+        gsQueryItems.map(({ label }) => ({ label, papers: [] as UnifiedPaper[], results: [] as SearchResult[] })),
+        "Google Scholar", 35000
       ),
-      // Free sources: precise + broad queries (exact-phrase focused)
+      // 2. OpenAlex + Semantic Scholar on precision & broad queries
       withTimeout(
         Promise.all(
-          freeQueries.map((q) =>
-            searchAllSourcesRaw({ query: q, limit: freeLimit, yearFrom, yearTo, freeOnly: true })
-              .catch(() => emptyResult)
-          )
+          freeQueries.map((q, idx) => {
+            const useS2 = idx < 2; // Top 2 precision queries hit both OA + S2; broad queries hit OA to avoid S2 429
+            const label = `${useS2 ? "OA+S2" : "OpenAlex"}: ${truncate(q, 35)}`;
+            return searchAllSourcesRaw({
+              query: q,
+              limit: freeLimit,
+              yearFrom,
+              yearTo,
+              sources: useS2 ? ["openalex", "semantic_scholar"] : ["openalex"],
+            })
+              .then((r) => ({ label, ...r }))
+              .catch(() => ({ label, papers: [] as UnifiedPaper[], results: [] as SearchResult[] }));
+          })
         ),
-        [] as RawResult[], "Free sources", 60000
+        [] as LabeledResult[],
+        "Free sources", 45000
       ),
-      // Raw semantic query — supplementary catch-all
-      withTimeout(
-        searchAllSourcesRaw({ query: rawSemanticQuery, limit: 50, yearFrom, yearTo, freeOnly: true })
-          .catch(() => emptyResult),
-        emptyResult, "Raw semantic", 45000
-      ),
-      // Broad OpenAlex sweep: 200 results to capture papers from diverse journals
+      // 3. Raw semantic query — catch-all on both OpenAlex + Semantic Scholar
       withTimeout(
         searchAllSourcesRaw({
-          query: rawSemanticQuery, limit: 200, yearFrom, yearTo,
+          query: rawSemanticQuery,
+          limit: 60,
+          yearFrom,
+          yearTo,
+          sources: ["openalex", "semantic_scholar"],
+        })
+          .then((r) => ({ label: `语义检索: ${truncate(rawSemanticQuery, 35)}`, ...r }))
+          .catch(() => ({ label: `语义检索: ${truncate(rawSemanticQuery, 35)}`, papers: [] as UnifiedPaper[], results: [] as SearchResult[] })),
+        { label: `语义检索: ${truncate(rawSemanticQuery, 35)}`, papers: [] as UnifiedPaper[], results: [] as SearchResult[] },
+        "Raw semantic", 35000
+      ),
+      // 4. Broad OpenAlex sweep: 200 results for maximum journal coverage
+      withTimeout(
+        searchAllSourcesRaw({
+          query: rawSemanticQuery,
+          limit: 200,
+          yearFrom,
+          yearTo,
           sources: ["openalex"],
-        }).catch(() => emptyResult),
-        emptyResult, "Broad OpenAlex", 45000
+        })
+          .then((r) => ({ label: "OpenAlex广度", ...r }))
+          .catch(() => ({ label: "OpenAlex广度", papers: [] as UnifiedPaper[], results: [] as SearchResult[] })),
+        { label: "OpenAlex广度", papers: [] as UnifiedPaper[], results: [] as SearchResult[] },
+        "Broad OpenAlex", 35000
+      ),
+      // 5. Extra academic sources (arXiv, Top Venues, CrossRef, PubMed, DBLP, bioRxiv, CORE, WoS)
+      withTimeout(
+        searchExtraSources({
+          query: rawSemanticQuery,
+          limit: 20,
+          yearFrom,
+          yearTo,
+        })
+          .then((r) => ({ label: "arXiv/CrossRef/顶刊等", ...r }))
+          .catch(() => ({ label: "arXiv/CrossRef/顶刊等", papers: [] as UnifiedPaper[], results: [] as SearchResult[] })),
+        { label: "arXiv/CrossRef/顶刊等", papers: [] as UnifiedPaper[], results: [] as SearchResult[] },
+        "Extra sources", 15000
       ),
     ]);
 
     allResults = [
-      ...(gsResults ?? []),
-      ...(freeResults ?? []),
-      ...(rawResults ? [rawResults] : []),
-      ...(broadOAResults?.papers?.length ? [broadOAResults] : []),
+      ...gsResults,
+      ...freeResults,
+      rawResult,
+      broadOAResult,
+      extraResult,
     ];
   }
 
@@ -675,10 +769,13 @@ export async function smartSearch(
         ),
       ]);
       if (oaResults.length > 0) {
-        allResults.push({ papers: oaResults, results: [] as SearchResult[] });
+        allResults.push({ label: `定向期刊(OA): ${labelParts.join(" + ")}`, papers: oaResults, results: [] as SearchResult[] });
       }
-      for (const r of gsJournalResults) {
-        if (r.papers.length > 0) allResults.push(r);
+      for (let gi = 0; gi < gsJournalResults.length; gi++) {
+        const r = gsJournalResults[gi];
+        if (r.papers.length > 0) {
+          allResults.push({ label: `定向期刊(GS): ${targetJournals[gi] ?? "journal"}`, ...r });
+        }
       }
       const totalJournal = oaResults.length + gsJournalResults.reduce((s, r) => s + r.papers.length, 0);
       console.log(`[smart-search] Targeted journal search found ${totalJournal} papers (OA: ${oaResults.length}, GS: ${totalJournal - oaResults.length})`);
@@ -694,41 +791,10 @@ export async function smartSearch(
   const seen = new Map<string, UnifiedPaper>();
   const byQuery: Record<string, number> = {};
 
-  // Build human-readable labels for each result set
-  let allLabels: string[];
-  if (journalLang === "zh") {
-    const cnkiQueries = [...plan.precisionQueries.slice(0, 2), ...plan.broadQueries.slice(0, 2)];
-    const freeQueries = [...plan.precisionQueries.slice(0, 2), ...plan.broadQueries.slice(0, 1)];
-    const translatedQuery = plan.translatedInput || input;
-    allLabels = [
-      ...cnkiQueries.map((q) => `CNKI: ${q}`),
-      `GS: ${cnkiQueries.join(" OR ")}`,
-      ...freeQueries.map((q) => `S2+OA: ${q}`),
-      `翻译: ${translatedQuery}`,
-    ];
-  } else {
-    const precisionQs = plan.precisionQueries.slice(0, limit >= 999 ? 15 : 8);
-    const broadQs = plan.broadQueries.slice(0, limit >= 999 ? 8 : 5);
-    const gsPrecisionQuery = precisionQs.join(" OR ");
-    const gsBroadQuery = broadQs.join(" OR ");
-    const gsQueries = [gsPrecisionQuery, gsBroadQuery].filter(Boolean);
-    const freeQs = [...precisionQs.slice(0, 2), ...broadQs.slice(0, 2)];
-    const truncate = (s: string, max: number) => s.length > max ? s.slice(0, max - 3) + "..." : s;
-    allLabels = [
-      ...(gsPrecisionQuery ? [`GS精确: ${truncate(gsPrecisionQuery, 50)}`] : []),
-      ...(gsBroadQuery ? [`GS广度: ${truncate(gsBroadQuery, 50)}`] : []),
-      ...freeQs.map((q) => `S2+OA: ${truncate(q, 35)}`),
-    ];
-    // Ensure labels count matches gsQueries + freeQs (gsQueries filters empty)
-    if (allLabels.length !== gsQueries.length + freeQs.length) {
-      allLabels = allResults.map((_, i) => `query-${i}`);
-    }
-  }
-
   for (let i = 0; i < allResults.length; i++) {
     const result = allResults[i];
-    const queryLabel = allLabels[i] ?? `query-${i}`;
-    byQuery[queryLabel] = result.papers.length;
+    const queryLabel = result.label || `query-${i}`;
+    byQuery[queryLabel] = (byQuery[queryLabel] ?? 0) + result.papers.length;
 
     for (const paper of result.papers) {
       const key =

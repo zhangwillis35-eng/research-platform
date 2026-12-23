@@ -1,18 +1,49 @@
 import type { UnifiedPaper, SearchOptions, SearchResult } from "./types";
+import { fetchWithRetry } from "@/lib/retry-fetch";
 
 const BASE_URL = "https://api.openalex.org";
+
+/**
+ * OpenAlex `search=` performs full-text / title-abstract keyword matching and
+ * slows down or returns 0 on massive nested boolean queries (500+ chars).
+ * Simplify overly long boolean strings into clean search terms while preserving
+ * short/focused queries as-is.
+ */
+function sanitizeOpenAlexQuery(query: string): string {
+  const trimmed = query.trim();
+  if (trimmed.length <= 280) return trimmed;
+  // Extract quoted phrases first, then fallback to deduplicated words
+  const phrases = [...trimmed.matchAll(/"([^"]+)"/g)].map((m) => m[1].trim()).filter(Boolean);
+  if (phrases.length > 0) {
+    const unique = [...new Set(phrases)];
+    let out = "";
+    for (const p of unique) {
+      const next = out ? `${out} ${p}` : p;
+      if (next.length > 260) break;
+      out = next;
+    }
+    if (out) return out;
+  }
+  return trimmed
+    .replace(/[()"]/g, " ")
+    .replace(/\b(AND|OR|NOT)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 260);
+}
 
 export async function searchOpenAlex(
   options: SearchOptions
 ): Promise<SearchResult> {
   const { query, limit = 20, yearFrom, yearTo } = options;
+  const cleanQuery = sanitizeOpenAlexQuery(query);
 
   const filters: string[] = ["type:article"];
   if (yearFrom != null) filters.push(`from_publication_date:${yearFrom}-01-01`);
   if (yearTo != null) filters.push(`to_publication_date:${yearTo}-12-31`);
 
   const params = new URLSearchParams({
-    search: query,
+    search: cleanQuery,
     per_page: String(Math.min(limit, 200)), // OpenAlex supports up to 200
     filter: filters.join(","),
     sort: "relevance_score:desc,cited_by_count:desc", // Relevance first, citations as stable tie-breaker
@@ -26,7 +57,11 @@ export async function searchOpenAlex(
     params.set("mailto", email);
   }
 
-  const res = await fetch(`${BASE_URL}/works?${params}`);
+  const res = await fetchWithRetry(
+    `${BASE_URL}/works?${params}`,
+    { headers: { Accept: "application/json" } },
+    { maxRetries: 1, baseDelayMs: 800, maxDelayMs: 3000, retryOn: [429, 500, 502, 503], timeoutMs: 18000 }
+  );
 
   if (!res.ok) {
     throw new Error(`OpenAlex API error: ${res.status}`);
@@ -81,7 +116,7 @@ export async function searchOpenAlexTopVenues(
   if (yearTo != null) filters.push(`to_publication_date:${yearTo}-12-31`);
 
   const params = new URLSearchParams({
-    search: query,
+    search: sanitizeOpenAlexQuery(query),
     per_page: String(limit),
     filter: filters.join(","),
     sort: "relevance_score:desc",
@@ -93,7 +128,11 @@ export async function searchOpenAlexTopVenues(
   if (email) params.set("mailto", email);
 
   try {
-    const res = await fetch(`${BASE_URL}/works?${params}`);
+    const res = await fetchWithRetry(
+      `${BASE_URL}/works?${params}`,
+      { headers: { Accept: "application/json" } },
+      { maxRetries: 1, baseDelayMs: 500, timeoutMs: 10000 }
+    );
     if (!res.ok) return [];
     const data = await res.json();
     return (data.results ?? []).map(mapOpenAlexWork);

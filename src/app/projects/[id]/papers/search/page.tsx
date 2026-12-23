@@ -1331,9 +1331,13 @@ Note journal rankings (UTD24/FT50/ABS4*). Use Chinese academic writing style.`,
       if (rec.stats) {
         setSearchStats(rec.stats as SearchStats);
       }
+      const restoredByQuery = (rec.stats as SearchStats | null)?.byQuery ?? {};
       setMeta({
         total: rec.paperCount ?? 0,
-        sources: [],
+        sources: Object.entries(restoredByQuery).map(([source, count]) => ({
+          source,
+          count: count as number,
+        })),
       });
 
       // Restore chat history from DB

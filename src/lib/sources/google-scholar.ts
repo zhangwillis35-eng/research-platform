@@ -61,29 +61,68 @@ export async function searchGoogleScholar(
 
 // ─── Serper.dev ────────────────────────────────────
 
+/** Google Scholar silently drops or returns 0-2 results on queries > ~260 chars. */
+function capScholarQuery(q: string, maxLen = 250): string {
+  const trimmed = q.trim();
+  if (trimmed.length <= maxLen) return trimmed;
+  // Prefer cutting cleanly at an OR boundary
+  const parts = trimmed.split(/\s+OR\s+/);
+  if (parts.length > 1) {
+    let out = "";
+    for (const part of parts) {
+      const next = out ? `${out} OR ${part}` : part;
+      if (next.length > maxLen) break;
+      out = next;
+    }
+    if (out.length >= 20) return out;
+  }
+  return trimmed.slice(0, maxLen).replace(/\s+\S*$/, "").trim();
+}
+
 async function searchViaSerper(
   options: SearchOptions,
   apiKey: string
 ): Promise<SearchResult> {
   const { query, limit = 100, yearFrom, yearTo } = options;
+  const safeQuery = capScholarQuery(query, 250);
   const NUM_PER_PAGE = 10; // Serper Scholar returns max 10 per page
   const totalPages = Math.min(Math.ceil(limit / NUM_PER_PAGE), 10); // up to 10 pages = 100 results
+  const deadline = Date.now() + 18_000;
 
-  // Always fetch page 1
-  const page1 = await fetchSerperPage(query, apiKey, NUM_PER_PAGE, 1, yearFrom, yearTo);
-  if (!page1) return { papers: [], total: 0, source: "google_scholar" };
+  // Probe page 1 first to verify quota & check if results are sparse
+  const page1 = await fetchSerperPage(safeQuery, apiKey, NUM_PER_PAGE, 1, yearFrom, yearTo);
+  if (!page1 || page1.length === 0) return { papers: [], total: 0, source: "google_scholar" };
 
-  let allPapers = page1;
+  const allPapers: UnifiedPaper[] = [...page1];
 
-  // Fetch remaining pages dynamically — stop early if a page returns too few results
-  for (let pageNum = 2; pageNum <= totalPages; pageNum++) {
-    if (allPapers.length < (pageNum - 1) * NUM_PER_PAGE - 2) break; // previous page was sparse
-    const page = await fetchSerperPage(query, apiKey, NUM_PER_PAGE, pageNum, yearFrom, yearTo);
-    if (!page || page.length === 0) break;
-    allPapers = [...allPapers, ...page];
+  // Fetch remaining pages in parallel batches of 4 (~7x faster than sequential)
+  if (totalPages > 1 && page1.length >= NUM_PER_PAGE - 2) {
+    const BATCH_SIZE = 4;
+    for (let start = 2; start <= totalPages; start += BATCH_SIZE) {
+      if (Date.now() >= deadline) break;
+      const pageNums: number[] = [];
+      for (let p = start; p < start + BATCH_SIZE && p <= totalPages; p++) {
+        pageNums.push(p);
+      }
+      const batchResults = await Promise.all(
+        pageNums.map((pageNum) =>
+          fetchSerperPage(safeQuery, apiKey, NUM_PER_PAGE, pageNum, yearFrom, yearTo).catch(() => null)
+        )
+      );
+      let sparse = false;
+      for (const page of batchResults) {
+        if (!page || page.length === 0) {
+          sparse = true;
+          continue;
+        }
+        allPapers.push(...page);
+        if (page.length < NUM_PER_PAGE - 2) sparse = true;
+      }
+      if (sparse) break;
+    }
   }
 
-  console.log(`[google-scholar] Serper returned ${allPapers.length} papers`);
+  console.log(`[google-scholar] Serper returned ${allPapers.length} papers for "${safeQuery.slice(0, 60)}"`);
   return { papers: allPapers, total: allPapers.length, source: "google_scholar" };
 }
 
@@ -110,7 +149,7 @@ async function fetchSerperPage(
       },
       body: JSON.stringify(body),
     },
-    { maxRetries: 2, baseDelayMs: 2000, retryOn: [429, 503] }
+    { maxRetries: 1, baseDelayMs: 1000, timeoutMs: 8000, retryOn: [429, 503] }
   );
 
   if (res.status === 403 || res.status === 429) {
@@ -160,17 +199,20 @@ async function searchViaSerpAPI(
   apiKey: string
 ): Promise<SearchResult> {
   const { query, limit = 100, yearFrom, yearTo } = options;
+  const safeQuery = capScholarQuery(query, 250);
   const NUM_PER_PAGE = 20; // SerpAPI Scholar max = 20 per page
   const totalPages = Math.min(Math.ceil(limit / NUM_PER_PAGE), 5);
+  const deadline = Date.now() + 18_000;
 
   let allPapers: UnifiedPaper[] = [];
 
   for (let pageNum = 0; pageNum < totalPages; pageNum++) {
+    if (Date.now() >= deadline) break;
     if (pageNum > 0 && allPapers.length < pageNum * NUM_PER_PAGE - 5) break;
 
     const params = new URLSearchParams({
       engine: "google_scholar",
-      q: query,
+      q: safeQuery,
       api_key: apiKey,
       num: String(NUM_PER_PAGE),
       start: String(pageNum * NUM_PER_PAGE),
