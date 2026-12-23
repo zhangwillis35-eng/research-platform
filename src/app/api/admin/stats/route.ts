@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/db";
-import { sendInviteCode } from "@/lib/email";
+import { sendInviteCodeWithDetail, verifySmtpConnection } from "@/lib/email";
 
 // Verify admin token
 async function verifyAdmin(): Promise<boolean> {
@@ -258,31 +258,39 @@ export async function POST(request: Request) {
 
   const { action, id } = await request.json();
 
-  if (action === "approve") {
+  if (action === "approve" || action === "resend") {
     const pending = await prisma.pendingRegistration.findUnique({ where: { id } });
     if (!pending || (pending.status !== "pending" && pending.status !== "sent")) {
       return NextResponse.json({ error: "Registration not found or already approved" }, { status: 404 });
     }
 
     // Send invite code email
-    const sent = await sendInviteCode({
+    const mailResult = await sendInviteCodeWithDetail({
       name: pending.name,
       email: pending.email,
       inviteCode: pending.inviteCode,
     });
 
-    // Always mark as "sent" after admin clicks approve (prevents duplicate sends)
-    await prisma.pendingRegistration.update({
-      where: { id },
-      data: { status: "sent" },
-    });
+    // Only mark as "sent" if the email actually succeeded so failed sends can be retried
+    if (mailResult.ok && pending.status !== "sent") {
+      await prisma.pendingRegistration.update({
+        where: { id },
+        data: { status: "sent" },
+      });
+    }
 
     return NextResponse.json({
       success: true,
-      emailSent: sent,
+      emailSent: mailResult.ok,
+      emailError: mailResult.error,
       inviteCode: pending.inviteCode,
       email: pending.email,
     });
+  }
+
+  if (action === "test-smtp") {
+    const result = await verifySmtpConnection();
+    return NextResponse.json(result);
   }
 
   if (action === "reject") {

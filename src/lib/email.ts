@@ -4,28 +4,56 @@
  * Required env vars:
  *   SMTP_USER   — QQ邮箱地址
  *   SMTP_PASS   — QQ邮箱授权码 (非登录密码)
+ *   ADMIN_EMAIL — 接收新用户注册通知的管理员邮箱（默认同 SMTP_USER）
  */
 
 import nodemailer from "nodemailer";
+import { getEnv } from "@/lib/env";
+
+const SITE_URL = () => (getEnv("APP_URL") || "https://www.scholarflow-willis.cn").replace(/\/$/, "");
 
 let cachedTransport: nodemailer.Transporter | null = null;
+let cachedCredKey = "";
 
-function getTransport() {
-  if (cachedTransport) return cachedTransport;
-
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
+function getTransport(): { transport: nodemailer.Transporter; user: string } | null {
+  const user = getEnv("SMTP_USER")?.trim();
+  const pass = getEnv("SMTP_PASS")?.trim();
 
   if (!user || !pass) return null;
+
+  const credKey = `${user}:${pass.length}`;
+  if (cachedTransport && cachedCredKey === credKey) {
+    return { transport: cachedTransport, user };
+  }
 
   cachedTransport = nodemailer.createTransport({
     host: "smtp.qq.com",
     port: 465,
     secure: true,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
     auth: { user, pass },
   });
+  cachedCredKey = credKey;
 
-  return cachedTransport;
+  return { transport: cachedTransport, user };
+}
+
+/** Verify SMTP configuration and connectivity */
+export async function verifySmtpConnection(): Promise<{ ok: boolean; user?: string; error?: string }> {
+  const ctx = getTransport();
+  if (!ctx) {
+    return { ok: false, error: "SMTP_USER 或 SMTP_PASS 未配置" };
+  }
+  try {
+    await ctx.transport.verify();
+    return { ok: true, user: ctx.user };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[Email] SMTP verify failed:", msg);
+    return { ok: false, user: ctx.user, error: msg };
+  }
 }
 
 /** Notify admin when a new user submits registration */
@@ -34,14 +62,19 @@ export async function notifyAdminNewApplication(params: {
   email: string;
   createdAt: string;
 }): Promise<boolean> {
-  const transport = getTransport();
-  const adminEmail = process.env.ADMIN_EMAIL || process.env.SMTP_USER;
+  const ctx = getTransport();
+  const adminEmail = getEnv("ADMIN_EMAIL")?.trim() || ctx?.user;
 
-  if (!transport || !adminEmail) return false;
+  if (!ctx || !adminEmail) {
+    console.warn("[Email] SMTP_USER/SMTP_PASS 未配置，无法发送新用户注册管理员通知:", params.email);
+    return false;
+  }
+
+  const adminUrl = `${SITE_URL()}/admin`;
 
   try {
-    await transport.sendMail({
-      from: `"ScholarFlow" <${process.env.SMTP_USER}>`,
+    await ctx.transport.sendMail({
+      from: `"ScholarFlow" <${ctx.user}>`,
       to: adminEmail,
       subject: `[ScholarFlow] 新用户注册申请 — ${params.name}`,
       html: `
@@ -52,12 +85,13 @@ export async function notifyAdminNewApplication(params: {
             <p style="margin: 0 0 8px 0;"><strong>邮箱:</strong> ${params.email}</p>
             <p style="margin: 0; color: #666; font-size: 13px;">提交时间: ${params.createdAt}</p>
           </div>
-          <a href="https://scholarflow-willis.cn/admin" style="display: inline-block; background: #0d9488; color: white; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-weight: 500;">前往审批</a>
+          <a href="${adminUrl}" style="display: inline-block; background: #0d9488; color: white; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-weight: 500;">前往审批</a>
           <hr style="border: none; border-top: 1px solid #eee; margin: 24px 0;" />
           <p style="color: #bbb; font-size: 11px;">ScholarFlow Admin Notification</p>
         </div>
       `,
     });
+    console.log(`[Email] Admin notified (${adminEmail}) for registration: ${params.email}`);
     return true;
   } catch (err) {
     console.error("[Email] Admin notification failed:", err);
@@ -65,23 +99,25 @@ export async function notifyAdminNewApplication(params: {
   }
 }
 
-/** Send invite code to user after admin approval */
-export async function sendInviteCode(params: {
+/** Send invite code to user after admin approval (with error details) */
+export async function sendInviteCodeWithDetail(params: {
   name: string;
   email: string;
   inviteCode: string;
-}): Promise<boolean> {
-  const transport = getTransport();
-  const senderEmail = process.env.SMTP_USER;
+}): Promise<{ ok: boolean; error?: string }> {
+  const ctx = getTransport();
 
-  if (!transport || !senderEmail) {
-    console.warn("[Email] SMTP not configured, cannot send invite code");
-    return false;
+  if (!ctx) {
+    const error = "SMTP_USER 或 SMTP_PASS 未配置";
+    console.warn("[Email]", error, "— cannot send invite code to", params.email);
+    return { ok: false, error };
   }
 
+  const loginUrl = `${SITE_URL()}/login`;
+
   try {
-    await transport.sendMail({
-      from: `"ScholarFlow" <${senderEmail}>`,
+    await ctx.transport.sendMail({
+      from: `"ScholarFlow" <${ctx.user}>`,
       to: params.email,
       subject: `你的 ScholarFlow 邀请码`,
       html: `
@@ -96,7 +132,7 @@ export async function sendInviteCode(params: {
             <p style="font-family: monospace; font-size: 32px; font-weight: bold; color: #0d9488; letter-spacing: 4px; margin: 0;">${params.inviteCode}</p>
           </div>
           <div style="text-align: center; margin-bottom: 24px;">
-            <a href="https://scholarflow-willis.cn/login" style="display: inline-block; background: #0d9488; color: white; padding: 12px 32px; border-radius: 8px; text-decoration: none; font-weight: 500;">前往登录</a>
+            <a href="${loginUrl}" style="display: inline-block; background: #0d9488; color: white; padding: 12px 32px; border-radius: 8px; text-decoration: none; font-weight: 500;">前往登录</a>
           </div>
           <p style="color: #999; font-size: 12px; text-align: center;">
             在登录页点击「已有邀请码」，输入上方邀请码即可完成注册。
@@ -106,9 +142,21 @@ export async function sendInviteCode(params: {
         </div>
       `,
     });
-    return true;
+    console.log(`[Email] Invite code sent to ${params.email}`);
+    return { ok: true };
   } catch (err) {
-    console.error("[Email] Send invite code failed:", err);
-    return false;
+    const error = err instanceof Error ? err.message : String(err);
+    console.error("[Email] Send invite code failed:", error);
+    return { ok: false, error };
   }
+}
+
+/** Send invite code to user after admin approval */
+export async function sendInviteCode(params: {
+  name: string;
+  email: string;
+  inviteCode: string;
+}): Promise<boolean> {
+  const res = await sendInviteCodeWithDetail(params);
+  return res.ok;
 }

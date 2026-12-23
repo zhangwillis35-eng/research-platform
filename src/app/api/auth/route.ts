@@ -69,12 +69,18 @@ export async function POST(request: Request) {
         });
       }
 
-      // Notify admin about new application (fire-and-forget)
+      // Notify admin about new application (fire-and-forget with visibility in logs)
       notifyAdminNewApplication({
         name,
         email,
         createdAt: new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" }),
-      }).catch(() => {});
+      })
+        .then((ok) => {
+          if (!ok) console.warn(`[auth] Admin notification not sent for new registration: ${email}`);
+        })
+        .catch((err) => {
+          console.error("[auth] Admin notification error:", err);
+        });
 
       return NextResponse.json({ success: true });
     }

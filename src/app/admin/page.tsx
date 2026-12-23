@@ -302,7 +302,7 @@ function Dashboard() {
         if (data.emailSent) {
           alert(`邀请码已发送至 ${data.email}`);
         } else {
-          alert(`SMTP 未配置，请手动将邀请码发给用户：\n\n邮箱: ${data.email}\n邀请码: ${data.inviteCode}`);
+          alert(`邀请码邮件发送失败（原因：${data.emailError || "SMTP 未配置"}）。\n\n可先手动发送给用户，配置好 SMTP 后可再次点击发送：\n邮箱: ${data.email}\n邀请码: ${data.inviteCode}`);
         }
         fetchStats();
       } else {
@@ -395,9 +395,17 @@ function Dashboard() {
                   </div>
                   <div className="flex items-center gap-2">
                     {r.status === "sent" ? (
-                      <span className="px-3 py-1.5 text-xs font-medium bg-blue-900/50 text-blue-400 rounded-lg">
-                        ✓ 已发送
-                      </span>
+                      <>
+                        <span className="px-3 py-1.5 text-xs font-medium bg-blue-900/50 text-blue-400 rounded-lg">
+                          ✓ 已发送
+                        </span>
+                        <button
+                          onClick={() => handleApprove(r.id)}
+                          className="px-2.5 py-1.5 text-xs font-medium bg-zinc-800 hover:bg-emerald-700 text-zinc-300 hover:text-white rounded-lg transition-colors"
+                        >
+                          重发
+                        </button>
+                      </>
                     ) : (
                       <button
                         onClick={() => handleApprove(r.id)}
