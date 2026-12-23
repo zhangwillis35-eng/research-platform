@@ -61,8 +61,6 @@ export default function PaperSearchPage() {
   const [filterBatch, setFilterBatch] = usePersistedState<string>(NS, "filterBatch", "all");
   const [paperBatchMap, setPaperBatchMap] = usePersistedState<Map<number, string>>(NS, "paperBatchMap", new Map());
   const [savedPaperKeys, setSavedPaperKeys] = usePersistedState<Set<string>>(NS, "savedPaperKeys", new Set());
-  const [enableRelevance, setEnableRelevance] = usePersistedState<boolean>(NS, "enableRelevance", true);
-  const [searchLimit, setSearchLimit] = usePersistedState<number>(NS, "searchLimit", 50);
   const [searchOverview, setSearchOverview] = usePersistedState<string | null>(NS, "searchOverview", null);
   const [searchHistory, setSearchHistory] = usePersistedState<SearchHistoryItem[]>(NS, "searchHistory", []);
   // Each search record gets its own chat — keyed by search ID
@@ -953,8 +951,8 @@ ${fullTextContext}` : ""}`;
       searchManager.startSearch({
         query: searchQuery,
         provider: aiProvider,
-        limit: searchLimit,
-        enableRelevanceScoring: enableRelevance,
+        limit: 999,
+        enableRelevanceScoring: true,
         stream: true,
         projectId,
         journalLang,
@@ -1465,20 +1463,12 @@ Note journal rankings (UTD24/FT50/ABS4*). Use Chinese academic writing style.`,
             </label>
             {searchMode && (
               <>
-                <label className="flex items-center gap-1 text-[10px] text-muted-foreground cursor-pointer">
-                  <input type="checkbox" checked={enableRelevance} onChange={(e) => setEnableRelevance(e.target.checked)} className="accent-teal w-3 h-3" />
-                  AI 打分
-                </label>
-                <select
-                  value={searchLimit}
-                  onChange={(e) => setSearchLimit(Number(e.target.value))}
-                  className="h-7 px-2 text-xs border border-input rounded bg-background text-foreground cursor-pointer"
+                <span
+                  className="h-7 px-2.5 inline-flex items-center text-[11px] font-medium rounded border border-teal/30 bg-teal/5 text-teal select-none"
+                  title="全量检索不限期刊等级与篇数，检索完成后统一由 AI 逐篇评分与四维评估"
                 >
-                  <option value={20}>20篇（顶刊）</option>
-                  <option value={50}>50篇（顶刊+Q2）</option>
-                  <option value={100}>100篇（不限刊）</option>
-                  <option value={999}>不限量</option>
-                </select>
+                  不限期刊 · 全量 AI 评估
+                </span>
                 <select
                   value={journalLang}
                   onChange={(e) => setJournalLang(e.target.value as "en" | "zh")}

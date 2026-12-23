@@ -14,7 +14,7 @@ export async function POST(request: Request) {
     const {
       query,
       provider = "deepseek-fast",
-      limit = 20,
+      limit = 999,
       enableRelevanceScoring = true,
       stream = false,
       projectId,

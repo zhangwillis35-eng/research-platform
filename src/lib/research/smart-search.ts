@@ -458,7 +458,7 @@ export type JournalLang = "en" | "zh";
 export async function smartSearch(
   input: string,
   provider: AIProvider = "deepseek-fast",
-  limit: number = 20,
+  limit: number = 999,
   enableRelevanceScoring: boolean = true,
   onProgress?: (phase: string, detail: string) => void,
   journalLang: JournalLang = "en",
