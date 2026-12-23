@@ -30,7 +30,7 @@ export async function searchCrossRef(
     console.log(`[crossref] Searching: ${query.slice(0, 80)}...`);
 
     const res = await proxyFetch(`${CROSSREF_BASE}?${params}`, {
-      signal: AbortSignal.timeout(6000),
+      signal: AbortSignal.timeout(8000),
       headers: {
         "User-Agent": "ScholarFlow/1.0 (mailto:scholarflow@research.app)",
         "mailto": "scholarflow@research.app",
@@ -51,7 +51,14 @@ export async function searchCrossRef(
       .filter((item: Record<string, unknown>) => item.title)
       .map((item: Record<string, unknown>) => {
         const titleArr = item.title as string[] | undefined;
-        const title = titleArr?.[0]?.replace(/<[^>]+>/g, "").trim();
+        const title = titleArr?.[0]
+          ?.replace(/&lt;[^&]*?&gt;/g, "")
+          .replace(/<[^>]+>/g, "")
+          .replace(/&amp;/g, "&")
+          .replace(/&quot;/g, "\"")
+          .replace(/&#39;|&apos;/g, "'")
+          .replace(/\s+/g, " ")
+          .trim();
         if (!title) return null;
 
         // Authors
@@ -96,6 +103,8 @@ export async function searchCrossRef(
         const links = item.link as Array<{ URL?: string; "content-type"?: string }> | undefined;
         const pdfLink = links?.find((l) => l["content-type"]?.includes("pdf"))?.URL;
 
+        const crType = typeof item.type === "string" ? item.type : undefined;
+
         return {
           title,
           abstract,
@@ -107,6 +116,7 @@ export async function searchCrossRef(
           doi,
           source: "openalex" as const,
           pdfUrl: pdfLink ?? undefined,
+          ...(crType ? { rawMetadata: { crossrefType: crType } } : {}),
         } satisfies UnifiedPaper;
       })
       .filter(Boolean) as UnifiedPaper[];

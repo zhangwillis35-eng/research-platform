@@ -7,11 +7,13 @@
 
 export interface RankablePaper {
   title?: string;
+  abstract?: string;
   venue?: string;
   year?: number;
   doi?: string;
   citationCount?: number;
   relevanceScore?: number;
+  rawMetadata?: Record<string, unknown>;
   journalRanking?: {
     utd24?: boolean;
     ft50?: boolean;
@@ -39,9 +41,11 @@ const PREPRINT_PATTERNS = [
   "biorxiv",
   "medrxiv",
   "ssrn",
+  "social science research network",
   "research square",
   "preprints.org",
   "osf preprints",
+  "osf.io",
   "psyarxiv",
   "chemrxiv",
   "techrxiv",
@@ -115,19 +119,76 @@ export function isPreprintVenue(venue: string | undefined | null, doi?: string):
   return false;
 }
 
-/** Detect non-research journalistic blurbs / podcasts (e.g. Nature News DOI 10.1038/d41586-..., AAAS Podcast) */
-export function isNewsOrPodcast(paper: RankablePaper): boolean {
+const NON_RESEARCH_PUB_TYPES = new Set([
+  "letter",
+  "comment",
+  "editorial",
+  "news",
+  "published erratum",
+  "erratum",
+  "retraction of publication",
+  "retracted publication",
+  "book review",
+  "interview",
+  "biography",
+]);
+
+/**
+ * Detect non-research items: Letters, Comments, Responses, Editorials, News briefs, Podcasts, Errata.
+ * These should NOT receive Crown Flagship (+22) boosts or outrank full research articles.
+ */
+export function isNonResearchItem(paper: RankablePaper): boolean {
   const v = (paper.venue ?? "").toLowerCase();
   if (v.includes("podcast") || v.includes("news")) return true;
   // Nature News / Careers / Editorial DOIs use the `10.1038/d41586-...` prefix
   if (paper.doi && /^10\.1038\/d41586-/i.test(paper.doi)) return true;
+
+  // Check PubMed / Semantic Scholar publicationTypes & CrossRef type metadata
+  const pubTypes = paper.rawMetadata?.publicationTypes;
+  if (Array.isArray(pubTypes)) {
+    const normalizedTypes = pubTypes.map((t) => String(t).toLowerCase().trim());
+    if (normalizedTypes.some((t) => NON_RESEARCH_PUB_TYPES.has(t))) {
+      return true;
+    }
+  }
+  const crType = typeof paper.rawMetadata?.crossrefType === "string"
+    ? paper.rawMetadata.crossrefType.toLowerCase().trim()
+    : "";
+  if (crType && (crType === "book-review" || crType === "erratum" || crType === "editorial" || crType === "letter")) {
+    return true;
+  }
+
+  // Title patterns for reader letters, responses, errata, book reviews
+  const t = (paper.title ?? "").trim();
+  if (
+    /[-—–:]\s*response\.?$/i.test(t) ||
+    /^(response to|reply to|comment on|erratum|corrigendum|correction to|book review)\b/i.test(t)
+  ) {
+    return true;
+  }
+
+  // In Crown Flagships (Science / Nature / Cell / Lancet / NEJM), full Research Articles & Reviews
+  // always carry abstracts; 0-abstract items with <= 5 citations are Letters / Perspectives / News blurbs
+  const cleanedVenue = cleanVenueName(paper.venue).toLowerCase();
+  if (
+    cleanedVenue &&
+    CROWN_FLAGSHIP_EXACT.has(cleanedVenue) &&
+    (!paper.abstract || paper.abstract.trim().length < 40) &&
+    (paper.citationCount ?? 0) <= 5
+  ) {
+    return true;
+  }
+
   return false;
 }
 
+/** Backwards-compatible alias */
+export const isNewsOrPodcast = isNonResearchItem;
+
 /**
  * Journal / venue authority tier (higher = more authoritative published venue):
- *   5 = Crown Flagships (Science, Nature, Cell, The Lancet, NEJM)
- *   4 = Flagship sub-journals (Nature Human Behaviour, Science Advances, PNAS) + UTD24 / FT50 / ABS 4* / ABS 4
+ *   5 = Crown Flagships (Science, Nature, Cell, The Lancet, NEJM — full research articles & reviews only)
+ *   4 = Flagship sub-journals (Nature Human Behaviour, npj Digital Medicine, Science Advances, PNAS) + UTD24 / FT50 / ABS 4* / ABS 4
  *   3 = Top Q1 / ABS 3 / 中科院一区 / CCF A / ABDC A* / Top会议
  *   2 = Other peer-reviewed journals & conferences (SSCI, SCI, CSSCI, Q2+, named non-preprint venues)
  *   1 = Preprints (arXiv, bioRxiv, SSRN, etc.) or unknown/empty venue
@@ -138,22 +199,23 @@ export function getVenueAuthorityTier(paper: RankablePaper): 1 | 2 | 3 | 4 | 5 {
   const ranking = paper.journalRanking;
 
   if (isPreprintVenue(cleaned, paper.doi)) return 1;
-  if (isNewsOrPodcast(paper)) return 2;
+  if (isNonResearchItem(paper)) return 2;
 
-  // Tier 5: Exact Crown Flagship journals
+  // Tier 5: Exact Crown Flagship journals (full research articles/reviews)
   if (cleaned && CROWN_FLAGSHIP_EXACT.has(cleaned)) {
     return 5;
   }
 
-  // Tier 4: Nature/Science research sub-journals, PNAS, UTD24, FT50, ABS 4* / 4
+  // Tier 4: Nature/Science research sub-journals (including npj *), PNAS, UTD24, FT50, ABS 4* / 4
   if (
     cleaned &&
-    FLAGSHIP_SUBJOURNAL_PREFIXES.some(
-      (prefix) =>
-        cleaned === prefix ||
-        cleaned.startsWith(prefix + " ") ||
-        cleaned.startsWith(prefix + ":")
-    )
+    (cleaned.startsWith("npj ") ||
+      FLAGSHIP_SUBJOURNAL_PREFIXES.some(
+        (prefix) =>
+          cleaned === prefix ||
+          cleaned.startsWith(prefix + " ") ||
+          cleaned.startsWith(prefix + ":")
+      ))
   ) {
     return 4;
   }

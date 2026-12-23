@@ -12,6 +12,38 @@ import { cleanVenueName } from "@/lib/research/paper-ranking";
 const ESEARCH_BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi";
 const EFETCH_BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi";
 
+// NCBI E-utilities allows 3 req/s without NCBI_API_KEY (10 req/s with key).
+// Serialize calls cleanly so parallel searchPubMed + searchPubMedTopJournals never trigger HTTP 429.
+let pubmedQueueTail: Promise<void> = Promise.resolve();
+let pubmedLastCallAt = 0;
+
+async function acquirePubMedSlot(hasApiKey: boolean): Promise<void> {
+  const minIntervalMs = hasApiKey ? 120 : 380;
+  const prev = pubmedQueueTail;
+  let release!: () => void;
+  pubmedQueueTail = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  const waitMs = Math.max(0, minIntervalMs - (Date.now() - pubmedLastCallAt));
+  if (waitMs > 0) {
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+  pubmedLastCallAt = Date.now();
+  release();
+}
+
+async function fetchPubMedWithThrottle(url: string, hasApiKey: boolean, timeoutMs: number): Promise<Response> {
+  await acquirePubMedSlot(hasApiKey);
+  const res = await proxyFetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  if (res.status === 429) {
+    await new Promise((r) => setTimeout(r, 700));
+    await acquirePubMedSlot(hasApiKey);
+    return proxyFetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  }
+  return res;
+}
+
 const PUBMED_TOP_JOURNAL_FILTER = [
   '"Science"[ta]',
   '"Nature"[ta]',
@@ -80,9 +112,7 @@ export async function searchPubMed(
 
     console.log(`[pubmed] Searching: ${query.slice(0, 80)}...`);
 
-    const searchRes = await proxyFetch(`${ESEARCH_BASE}?${searchParams}`, {
-      signal: AbortSignal.timeout(5000),
-    });
+    const searchRes = await fetchPubMedWithThrottle(`${ESEARCH_BASE}?${searchParams}`, !!apiKey, 5000);
 
     if (!searchRes.ok) {
       console.error(`[pubmed] esearch error: ${searchRes.status}`);
@@ -109,9 +139,7 @@ export async function searchPubMed(
     });
     if (apiKey) fetchParams.set("api_key", apiKey);
 
-    const fetchRes = await proxyFetch(`${EFETCH_BASE}?${fetchParams}`, {
-      signal: AbortSignal.timeout(6000),
-    });
+    const fetchRes = await fetchPubMedWithThrottle(`${EFETCH_BASE}?${fetchParams}`, !!apiKey, 6000);
 
     if (!fetchRes.ok) {
       console.error(`[pubmed] efetch error: ${fetchRes.status}`);
@@ -178,24 +206,26 @@ function parsePubMedXml(xml: string): UnifiedPaper[] {
       }
     }
 
-    // IDs: DOI and PMID
+    // IDs: DOI, PMID, PMCID — strip <ReferenceList> first so cited references' ArticleIds
+    // NEVER overwrite this article's own DOI/PMID/PMCID!
+    const articleWithoutRefs = article.replace(/<ReferenceList>[\s\S]*?<\/ReferenceList>/gi, "");
     let doi: string | undefined;
     let pmid: string | undefined;
     let pmcId: string | undefined;
 
     const idRegex = /<ArticleId\s+IdType="([^"]+)">([^<]+)<\/ArticleId>/g;
     let idMatch;
-    while ((idMatch = idRegex.exec(article)) !== null) {
+    while ((idMatch = idRegex.exec(articleWithoutRefs)) !== null) {
       const idType = idMatch[1];
       const idValue = idMatch[2].trim();
-      if (idType === "doi") doi = idValue;
-      else if (idType === "pubmed") pmid = idValue;
-      else if (idType === "pmc") pmcId = idValue;
+      if (idType === "doi" && !doi) doi = idValue;
+      else if (idType === "pubmed" && !pmid) pmid = idValue;
+      else if (idType === "pmc" && !pmcId) pmcId = idValue;
     }
 
     // If no PMID from ArticleId, try PMID tag
     if (!pmid) {
-      const pmidTag = article.match(/<PMID[^>]*>(\d+)<\/PMID>/);
+      const pmidTag = articleWithoutRefs.match(/<PMID[^>]*>(\d+)<\/PMID>/);
       if (pmidTag) pmid = pmidTag[1];
     }
 
@@ -203,6 +233,15 @@ function parsePubMedXml(xml: string): UnifiedPaper[] {
     const openAccessPdf = pmcId
       ? `https://www.ncbi.nlm.nih.gov/pmc/articles/${pmcId}/`
       : undefined;
+
+    // Publication types (e.g. Journal Article, Review, Letter, Comment, Editorial, News)
+    const publicationTypes: string[] = [];
+    const ptRegex = /<PublicationType[^>]*>([^<]+)<\/PublicationType>/gi;
+    let ptMatch;
+    while ((ptMatch = ptRegex.exec(article)) !== null) {
+      const pt = ptMatch[1].trim();
+      if (pt) publicationTypes.push(pt);
+    }
 
     papers.push({
       title,
@@ -217,6 +256,7 @@ function parsePubMedXml(xml: string): UnifiedPaper[] {
       source: "openalex",
       pdfUrl: openAccessPdf,
       openAccessPdf,
+      rawMetadata: publicationTypes.length > 0 ? { publicationTypes } : undefined,
     });
   }
 

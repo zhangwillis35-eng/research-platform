@@ -303,23 +303,36 @@ const BATCH_FIELDS =
  * Up to 500 IDs per call.
  */
 export async function batchLookupS2(
-  identifiers: Array<{ doi?: string; title: string }>
+  identifiers: Array<{ doi?: string; title: string; pdfUrl?: string; externalId?: string }>
 ): Promise<Map<string, UnifiedPaper>> {
   const results = new Map<string, UnifiedPaper>();
   if (identifiers.length === 0) return results;
 
-  // Build IDs list: prefer DOI, fall back to title search
-  const ids = identifiers.map((id) =>
-    id.doi ? `DOI:${id.doi}` : `TITLE:${id.title}`
-  );
+  // S2 /paper/batch only supports structured IDs (DOI:, ARXIV:, CorpusId:, 40-char hex) —
+  // NOT TITLE: (which always returns null). Filter to valid IDs so we don't waste slots.
+  const lookupItems: Array<{ s2Id: string; orig: { doi?: string; title: string } }> = [];
+  for (const id of identifiers) {
+    if (id.doi) {
+      lookupItems.push({ s2Id: `DOI:${id.doi}`, orig: id });
+      continue;
+    }
+    const arxivFromExt = id.externalId?.match(/^arXiv:(\d{4}\.\d{4,5})/i)?.[1];
+    const arxivFromUrl = id.pdfUrl?.match(/arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5})/i)?.[1];
+    const arxivId = arxivFromExt ?? arxivFromUrl;
+    if (arxivId) {
+      lookupItems.push({ s2Id: `ARXIV:${arxivId}`, orig: id });
+    }
+  }
+  if (lookupItems.length === 0) return results;
 
   // S2 batch endpoint supports up to 500 IDs per call
   const BATCH_SIZE = 500;
-  for (let i = 0; i < ids.length; i += BATCH_SIZE) {
-    const batch = ids.slice(i, i + BATCH_SIZE);
-    const batchIdentifiers = identifiers.slice(i, i + BATCH_SIZE);
+  for (let i = 0; i < lookupItems.length; i += BATCH_SIZE) {
+    const slice = lookupItems.slice(i, i + BATCH_SIZE);
+    const batch = slice.map((x) => x.s2Id);
 
     try {
+      await acquireS2Slot();
       const res = await fetchWithRetry(
         `${BASE_URL}/paper/batch?fields=${BATCH_FIELDS}`,
         {
@@ -342,7 +355,7 @@ export async function batchLookupS2(
         if (!paper || !paper.title) continue;
 
         const mapped = mapPaper(paper);
-        const orig = batchIdentifiers[j];
+        const orig = slice[j].orig;
         // Key by DOI (lowercased) and by normalized title for lookup
         if (orig.doi) {
           results.set(orig.doi.toLowerCase(), mapped);

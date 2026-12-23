@@ -812,6 +812,7 @@ ${fullTextContext}` : ""}`;
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               query: searchQuery,
+              totalCount: data.papers.length,
               papers: data.papers.slice(0, 30).map((p: Paper) => ({
                 title: p.title,
                 authors: p.authors.slice(0, 5).map((a: Author) => a.name),

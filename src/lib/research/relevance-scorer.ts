@@ -11,6 +11,7 @@ import { callAI, DEEPSEEK_CONCURRENCY } from "@/lib/ai";
 import type { AIProvider } from "@/lib/ai";
 import type { UnifiedPaper } from "@/lib/sources/types";
 import { concurrentPool } from "@/lib/concurrent-pool";
+import { isNonResearchItem } from "./paper-ranking";
 
 export interface RelevanceScore {
   paperId: string;
@@ -51,7 +52,7 @@ SCORING RULES (follow EXACTLY):
 - 10: Landmark breakthrough or canonical foundational/review study on the EXACT query topic — e.g., a flagship top-journal research article (Science, Nature, Cell, PNAS, UTD24, FT50, ABS 4*) directly studying the exact query topic, OR a seminal defining work / comprehensive peer-reviewed top-journal review of the exact topic
 - 9: Major authoritative peer-reviewed study or comprehensive peer-reviewed review directly centered on the EXACT query topic
 - 7-8: Paper directly studies the query topic as its PRIMARY focus (standard empirical studies, conference papers, and arXiv preprints/surveys directly on topic; an uncited or early preprint/survey should typically score 7-8 rather than 9-10 unless it is already a highly-cited defining paper)
-- 5-6: Paper is related but the query topic is only a SECONDARY aspect — OR the item is a brief news article, editorial, commentary, podcast, or book review reporting on another study rather than an original research paper or full review
+- 5-6: Paper is related but the query topic is only a SECONDARY aspect — OR the item is a brief Letter, Comment, Response, Editorial, News article, podcast, or book review rather than a full original research paper or comprehensive review (MUST score at most 5-6 even if published in Science or Nature!)
 - 3-4: Paper shares some keywords but studies a DIFFERENT topic
 - 0-2: Paper is about a completely unrelated field
 
@@ -85,7 +86,10 @@ function buildSinglePrompt(
   const yearStr = paper.year ? ` (${paper.year})` : "";
   const citeStr = paper.citationCount > 0 ? ` | Citations: ${paper.citationCount}` : "";
   const doiStr = paper.doi ? ` | DOI: ${paper.doi}` : "";
-  let paperText = `Title: ${paper.title}\nVenue: ${paper.venue ?? "Unknown"}${yearStr}${badges}${citeStr}${doiStr}\nAbstract: ${paper.abstract ?? "N/A"}`;
+  const nonResearchNote = isNonResearchItem(paper)
+    ? "\nPublication Type: Letter / Comment / Response / News / Editorial (NOT a full original research article)"
+    : "";
+  let paperText = `Title: ${paper.title}\nVenue: ${paper.venue ?? "Unknown"}${yearStr}${badges}${citeStr}${doiStr}${nonResearchNote}\nAbstract: ${paper.abstract ?? "N/A"}`;
   if (tldr) paperText += `\nTL;DR: ${tldr}`;
   if (ctxs && ctxs.length > 0) {
     paperText += `\nCitation Contexts (what other papers say about this paper):\n${ctxs.slice(0, 5).map(c => `- "${c}"`).join("\n")}`;

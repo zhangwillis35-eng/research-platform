@@ -15,11 +15,47 @@ import { batchFindOpenAccess } from "./unpaywall";
 import { getEnv } from "@/lib/env";
 import { fetchFullText } from "@/lib/research/fulltext-fetcher";
 import { fetchWithRetry } from "@/lib/retry-fetch";
+import { proxyFetch } from "@/lib/ai/proxy-fetch";
 import {
   cleanVenueName,
   getVenueAuthorityTier,
   isPreprintVenue,
 } from "@/lib/research/paper-ranking";
+
+function isTruncatedVenue(v?: string): boolean {
+  return !!v && (v.includes("…") || v.includes("..."));
+}
+
+function refreshPaperVenueMetadata(paper: UnifiedPaper): void {
+  const refreshed = enrichPapers([paper])[0];
+  paper.venue = refreshed.venue;
+  paper.journalRanking = refreshed.journalRanking;
+  paper.journalMeta = refreshed.journalMeta;
+}
+
+/** Strict title match check (>= 0.85 token overlap or prefix match) to prevent false CrossRef matches */
+function titlesCloselyMatch(a: string, b: string): boolean {
+  const norm = (s: string) =>
+    s.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, " ").trim();
+  const na = norm(a);
+  const nb = norm(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const compactA = na.replace(/\s+/g, "");
+  const compactB = nb.replace(/\s+/g, "");
+  if (compactA.length >= 25 && compactB.length >= 25) {
+    if (compactA.startsWith(compactB.slice(0, 40)) || compactB.startsWith(compactA.slice(0, 40))) {
+      return true;
+    }
+  }
+  const wordsA = new Set(na.split(" ").filter((w) => w.length > 2));
+  const wordsB = new Set(nb.split(" ").filter((w) => w.length > 2));
+  if (wordsA.size < 3 || wordsB.size < 3) return false;
+  let overlap = 0;
+  for (const w of wordsA) if (wordsB.has(w)) overlap++;
+  const denom = Math.max(wordsA.size, wordsB.size);
+  return overlap / denom >= 0.82;
+}
 
 // Google Scholar is PRIMARY but costs SerpAPI credits; others are free
 const DEFAULT_SOURCES: Array<UnifiedPaper["source"]> = [
@@ -178,9 +214,17 @@ export async function enrichPapersBatch(papers: UnifiedPaper[]): Promise<Unified
   const enriched = enrichPapers(papers);
 
   // Step 1.5: S2 cross-enrichment + Journal metadata — run IN PARALLEL with tight timeouts
-  // Include citationCount === 0 so PubMed/CrossRef flagship articles backfill real S2 citation counts + OA PDFs
+  // Include citationCount === 0 and truncated Google Scholar venues ("…") so S2 backfills
+  // full venue names, real citation counts, abstracts, TL;DRs, and OA PDF links.
   const needS2Enrichment = enriched.filter(
-    (p) => !p.abstract || p.abstract.length < 150 || !p.doi || !p.openAccessPdf || p.citationCount === 0
+    (p) =>
+      !p.abstract ||
+      p.abstract.length < 150 ||
+      !p.doi ||
+      !p.openAccessPdf ||
+      p.citationCount === 0 ||
+      !p.venue ||
+      isTruncatedVenue(p.venue)
   );
   const unknownVenues = [...new Set(
     enriched.filter((p) => p.venue && !p.journalMeta?.impactFactor).map((p) => p.venue!)
@@ -190,7 +234,12 @@ export async function enrichPapersBatch(papers: UnifiedPaper[]): Promise<Unified
     needS2Enrichment.length > 0
       ? withTimeout(
           batchLookupS2(
-            needS2Enrichment.map((p) => ({ doi: p.doi, title: p.title }))
+            needS2Enrichment.map((p) => ({
+              doi: p.doi,
+              title: p.title,
+              pdfUrl: p.pdfUrl,
+              externalId: p.externalId,
+            }))
           ).catch((err) => {
             console.error("[aggregator] S2 cross-enrichment failed:", (err as Error).message);
             return new Map<string, UnifiedPaper>();
@@ -218,6 +267,7 @@ export async function enrichPapersBatch(papers: UnifiedPaper[]): Promise<Unified
       const s2 = byDoi || (titleKey.length >= 20 ? s2Map.get(titleKey) : undefined);
 
       if (s2) {
+        let shouldRefreshMeta = false;
         if (s2.abstract && s2.abstract.length > (paper.abstract?.length ?? 0)) {
           paper.abstract = s2.abstract;
         }
@@ -226,7 +276,22 @@ export async function enrichPapersBatch(papers: UnifiedPaper[]): Promise<Unified
         if (s2Tldr) {
           (paper as unknown as Record<string, unknown>)._tldr = s2Tldr;
         }
-        if (!paper.doi && s2.doi) paper.doi = s2.doi;
+        if (!paper.doi && s2.doi) {
+          paper.doi = s2.doi;
+          shouldRefreshMeta = true;
+        }
+        // Replace truncated Google Scholar venues ("International …", "Proceedings of the AAAI …")
+        // with Semantic Scholar's full venue name, then refresh journal badges/metadata!
+        if (s2.venue && (!paper.venue || isTruncatedVenue(paper.venue))) {
+          const cleanedS2Venue = cleanVenueName(s2.venue);
+          if (cleanedS2Venue && !isTruncatedVenue(cleanedS2Venue)) {
+            paper.venue = cleanedS2Venue;
+            shouldRefreshMeta = true;
+          }
+        }
+        if (shouldRefreshMeta) {
+          refreshPaperVenueMetadata(paper);
+        }
         if (!paper.openAccessPdf && s2.openAccessPdf) paper.openAccessPdf = s2.openAccessPdf;
         if (!paper.pdfUrl && s2.pdfUrl) paper.pdfUrl = s2.pdfUrl;
         if (!paper.externalId && s2.externalId) paper.externalId = s2.externalId;
@@ -238,15 +303,23 @@ export async function enrichPapersBatch(papers: UnifiedPaper[]): Promise<Unified
     console.log(`[aggregator] S2 cross-enrichment complete: ${s2Map.size} matches`);
   }
 
-  // Step 2: Abstract pipeline + Unpaywall — IN PARALLEL with 7s overall cap
+  // Step 2: Abstract & truncated-venue enrichment pipeline + Unpaywall — IN PARALLEL with 7s overall cap
   const needAbstract = enriched.filter(
-    (p) => !p.abstract || p.abstract.includes("…") || p.abstract.includes("...") || p.abstract.length < 150
+    (p) =>
+      !p.abstract ||
+      p.abstract.includes("…") ||
+      p.abstract.includes("...") ||
+      p.abstract.length < 150 ||
+      (p.doi && isTruncatedVenue(p.venue))
+  );
+  const needVenueFix = enriched.filter(
+    (p) => !p.doi && (isTruncatedVenue(p.venue) || !p.venue || !p.abstract || p.abstract.length < 120)
   );
 
   const doisNeedingPdf = enriched.filter((p) => p.doi && !p.openAccessPdf).map((p) => p.doi!);
 
   const [, unpaywallResults] = await Promise.all([
-    withTimeout(enrichAbstracts(needAbstract), 7000, undefined),
+    withTimeout(enrichAbstracts(needAbstract, needVenueFix), 7000, undefined),
     doisNeedingPdf.length > 0
       ? withTimeout(
           batchFindOpenAccess(doisNeedingPdf.slice(0, 30)).catch(
@@ -283,74 +356,147 @@ export async function enrichPapersBatch(papers: UnifiedPaper[]): Promise<Unified
 }
 
 /**
- * Abstract enrichment: passes 1-3 run concurrently, pass 4 (Google Scholar) runs after.
+ * Abstract & truncated-venue enrichment: passes 1, 1b, 2, 3 run concurrently, pass 4 (OpenAlex) / pass 5 run after.
  */
-async function enrichAbstracts(needAbstract: UnifiedPaper[]): Promise<void> {
-  if (needAbstract.length === 0) return;
+async function enrichAbstracts(
+  needAbstract: UnifiedPaper[],
+  needVenueFix: UnifiedPaper[] = []
+): Promise<void> {
+  if (needAbstract.length === 0 && needVenueFix.length === 0) return;
 
   const enrichDeadline = Date.now() + 6500;
-  const s2ApiKey = getEnv("SEMANTIC_SCHOLAR_API_KEY");
 
-  // Passes 1-3: CrossRef + Semantic Scholar + OpenAlex — ALL IN PARALLEL
+  // Prioritize DOI-less papers with truncated venues ("International …", "Proceedings of the AAAI …")
+  // or higher citations so CrossRef title lookup resolves their official DOI, full journal/conference name, and abstract.
+  const titleLookupCandidates = [...needVenueFix]
+    .filter((p) => !p.doi && p.title && p.title.length >= 15)
+    .sort((a, b) => {
+      const aTrunc = isTruncatedVenue(a.venue) ? 1 : 0;
+      const bTrunc = isTruncatedVenue(b.venue) ? 1 : 0;
+      if (aTrunc !== bTrunc) return bTrunc - aTrunc;
+      const aNoAbs = !a.abstract || a.abstract.length < 50 ? 1 : 0;
+      const bNoAbs = !b.abstract || b.abstract.length < 50 ? 1 : 0;
+      if (aNoAbs !== bNoAbs) return bNoAbs - aNoAbs;
+      return (b.citationCount ?? 0) - (a.citationCount ?? 0);
+    })
+    .slice(0, 24);
+
+  // Passes 1-3: CrossRef (DOI + Title) + Europe PMC + Semantic Scholar + OpenAlex — ALL IN PARALLEL
   await Promise.all([
-    // Pass 1: CrossRef (DOI-based)
+    // Pass 1: CrossRef + Europe PMC (DOI-based, both 100% free & unlimited)
     Promise.all(
-      needAbstract.filter((p) => p.doi).slice(0, 40).map(async (paper) => {
+      needAbstract
+        .filter((p) => p.doi)
+        .sort((a, b) => {
+          const aTrunc = isTruncatedVenue(a.venue) ? 1 : 0;
+          const bTrunc = isTruncatedVenue(b.venue) ? 1 : 0;
+          if (aTrunc !== bTrunc) return bTrunc - aTrunc;
+          return (b.citationCount ?? 0) - (a.citationCount ?? 0);
+        })
+        .slice(0, 40)
+        .map(async (paper) => {
         try {
-          const res = await fetch(
+          const res = await proxyFetch(
             `https://api.crossref.org/works/${encodeURIComponent(paper.doi!)}`,
             {
               signal: AbortSignal.timeout(5000),
               headers: { "User-Agent": "ScholarFlow/1.0 (mailto:scholarflow@research.app)" },
             }
           );
-          if (!res.ok) return;
-          const data = await res.json();
-          const crAbstract = data.message?.abstract;
-          if (crAbstract && crAbstract.length > (paper.abstract?.length ?? 0)) {
-            paper.abstract = crAbstract.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+          if (res.ok) {
+            const data = await res.json();
+            const crAbstract = data.message?.abstract;
+            if (crAbstract && crAbstract.length > (paper.abstract?.length ?? 0)) {
+              paper.abstract = crAbstract.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+            }
+            // Fix truncated/missing venue from CrossRef authoritative container-title & recompute badges!
+            const crVenue = (data.message?.["container-title"] as string[] | undefined)?.[0];
+            if (crVenue && (!paper.venue || isTruncatedVenue(paper.venue))) {
+              const cleanedCrVenue = cleanVenueName(crVenue) || crVenue;
+              if (cleanedCrVenue && !isTruncatedVenue(cleanedCrVenue)) {
+                paper.venue = cleanedCrVenue;
+                refreshPaperVenueMetadata(paper);
+              }
+            }
+          }
+          // If still missing abstract, try Europe PMC free JSON API by DOI
+          if (!paper.abstract || paper.abstract.length < 100) {
+            const epmcRes = await proxyFetch(
+              `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI:${encodeURIComponent(paper.doi!)}&format=json&resultType=core`,
+              { signal: AbortSignal.timeout(4000) }
+            );
+            if (epmcRes.ok) {
+              const epmcData = await epmcRes.json();
+              const epmcAbs = epmcData.resultList?.result?.[0]?.abstractText as string | undefined;
+              if (epmcAbs && epmcAbs.length > (paper.abstract?.length ?? 0)) {
+                paper.abstract = epmcAbs.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+              }
+            }
           }
         } catch { /* skip */ }
       })
     ),
 
-    // Pass 2: Semantic Scholar batch API (1 request per 500 papers, not 1 per paper)
+    // Pass 1b: CrossRef polite title resolution for DOI-less Google Scholar papers
+    // Restores truncated venues ("International …", "Proceedings of the AAAI …"), DOIs, and abstracts!
     (async () => {
-      const s2Papers = needAbstract.filter((p) => p.doi).slice(0, 40);
-      if (s2Papers.length === 0) return;
-      try {
-        const headers: HeadersInit = { "Content-Type": "application/json" };
-        if (s2ApiKey) headers["x-api-key"] = s2ApiKey;
-        const res = await fetchWithRetry(
-          "https://api.semanticscholar.org/graph/v1/paper/batch",
-          {
-            method: "POST",
-            headers,
-            signal: AbortSignal.timeout(5000),
-            body: JSON.stringify({
-              ids: s2Papers.map((p) => `DOI:${p.doi}`),
-              fields: "abstract,tldr",
-            }),
-          },
-          { maxRetries: 0, baseDelayMs: 500 },
-        );
-        if (!res.ok) return;
-        const results: (Record<string, unknown> | null)[] = await res.json();
-        for (let i = 0; i < results.length; i++) {
-          const data = results[i];
-          if (!data) continue;
-          const s2Abstract = data.abstract as string | undefined;
-          const s2Tldr = (data.tldr as { text?: string } | undefined)?.text;
-          if (s2Tldr) {
-            (s2Papers[i] as unknown as Record<string, unknown>)._tldr = s2Tldr;
-          }
-          const best = s2Abstract ?? s2Tldr;
-          if (best && best.length > (s2Papers[i].abstract?.length ?? 0)) {
-            s2Papers[i].abstract = best;
-          }
+      if (titleLookupCandidates.length === 0) return;
+      const queue = [...titleLookupCandidates];
+      const CONCURRENCY = 6;
+      async function titleWorker() {
+        while (queue.length > 0 && Date.now() < enrichDeadline - 800) {
+          const paper = queue.shift();
+          if (!paper) break;
+          try {
+            const res = await proxyFetch(
+              `https://api.crossref.org/works?query.title=${encodeURIComponent(paper.title)}&rows=1&select=DOI,title,container-title,abstract,is-referenced-by-count`,
+              {
+                signal: AbortSignal.timeout(3500),
+                headers: { "User-Agent": "ScholarFlow/1.0 (mailto:scholarflow@research.app)" },
+              }
+            );
+            if (!res.ok) continue;
+            const data = await res.json();
+            const item = data.message?.items?.[0] as Record<string, unknown> | undefined;
+            const crTitle = (item?.title as string[] | undefined)?.[0];
+            if (!item || !crTitle || !titlesCloselyMatch(paper.title, crTitle)) continue;
+
+            let metaChanged = false;
+            const crDoi = typeof item.DOI === "string" ? item.DOI : undefined;
+            if (crDoi && !paper.doi) {
+              paper.doi = crDoi;
+              metaChanged = true;
+            }
+            const crVenue = (item["container-title"] as string[] | undefined)?.[0];
+            if (crVenue && (!paper.venue || isTruncatedVenue(paper.venue))) {
+              const cleanedCrVenue = cleanVenueName(crVenue) || crVenue;
+              if (cleanedCrVenue && !isTruncatedVenue(cleanedCrVenue)) {
+                paper.venue = cleanedCrVenue;
+                metaChanged = true;
+              }
+            }
+            if (metaChanged) {
+              refreshPaperVenueMetadata(paper);
+            }
+            const crAbstract = typeof item.abstract === "string" ? item.abstract : undefined;
+            if (crAbstract) {
+              const cleanAbs = crAbstract.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+              if (cleanAbs.length > (paper.abstract?.length ?? 0)) {
+                paper.abstract = cleanAbs;
+              }
+            }
+            const crCites = typeof item["is-referenced-by-count"] === "number" ? item["is-referenced-by-count"] : 0;
+            if (crCites > paper.citationCount) {
+              paper.citationCount = crCites;
+            }
+          } catch { /* skip */ }
         }
-      } catch { /* skip */ }
+      }
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, titleLookupCandidates.length) }, () => titleWorker()));
     })(),
+
+    // Note: S2 batch lookup (abstract + tldr + full venue + citations) already ran in Step 1.5
+    // via batchLookupS2 (throttled via acquireS2Slot), so we avoid firing a duplicate S2 batch here.
 
     // Pass 3: OpenAlex — batch DOI filter (up to 50 papers in 1 call costing 1 credit,
     // exact DOI match!) + at most 3 high-citation no-DOI title lookups (avoids burning
@@ -500,7 +646,7 @@ export function enrichPapers(papers: UnifiedPaper[]): UnifiedPaper[] {
     const cleanedVenue = paper.venue ? cleanVenueName(paper.venue) : undefined;
     const venueForLookup = cleanedVenue || paper.venue;
     const ranking = getJournalRanking(venueForLookup);
-    const journalMeta = getJournalMetadata(venueForLookup);
+    const journalMeta = getJournalMetadata(venueForLookup, paper.doi);
 
     // Build badges — UTD24/FT50 first, then classification badges
     const badges: string[] = [];

@@ -11,6 +11,7 @@ import { callAI } from "@/lib/ai";
 import type { AIProvider } from "@/lib/ai";
 import { searchAllSourcesRaw, searchExtraSources, enrichPapersBatch, mergePapers } from "@/lib/sources/aggregator";
 import { searchOpenAlexByJournals } from "@/lib/sources/openalex";
+import { searchCrossRef } from "@/lib/sources/crossref-search";
 import { FT50_JOURNALS, UTD24_JOURNALS } from "@/lib/sources/journal-rankings";
 import type { SearchResult } from "@/lib/sources/types";
 import type { UnifiedPaper } from "@/lib/sources/types";
@@ -705,6 +706,46 @@ export async function smartSearch(
       broadOAResult,
       extraResult,
     ];
+
+    // If all pure-OpenAlex lanes returned 0 (e.g. anonymous daily quota 429),
+    // automatically run a fast free CrossRef fallback sweep so peer-reviewed SSCI/SCI/conference recall stays high.
+    const pureOaCount =
+      broadOAResult.papers.length +
+      freeResults
+        .filter((r) => r.label.startsWith("OpenAlex:"))
+        .reduce((sum, r) => sum + r.papers.length, 0);
+
+    if (pureOaCount === 0) {
+      const crQueries = [...new Set([
+        rawSemanticQuery,
+        ...precisionQueries
+          .slice(0, 2)
+          .map((q) => q.replace(/["()]/g, " ").replace(/\s+/g, " ").trim()),
+      ].filter((q) => q.length >= 3))].slice(0, 2);
+
+      if (crQueries.length > 0) {
+        const crFallback = await withTimeout(
+          Promise.all(
+            crQueries.map((q) =>
+              searchCrossRef({ query: q, limit: 50, yearFrom, yearTo })
+                .catch(() => ({ papers: [] as UnifiedPaper[], total: 0, source: "openalex" as const }))
+            )
+          ),
+          [],
+          "CrossRef OA-fallback",
+          8000
+        );
+        const crPapers = crFallback.flatMap((r) => r.papers);
+        if (crPapers.length > 0) {
+          console.log(`[smart-search] OpenAlex returned 0 (quota/429) — CrossRef fallback recovered ${crPapers.length} records`);
+          allResults.push({
+            label: "CrossRef补充(OA兜底)",
+            papers: crPapers,
+            results: crFallback,
+          });
+        }
+      }
+    }
   }
 
   // Client disconnected during source searches — stop before further work

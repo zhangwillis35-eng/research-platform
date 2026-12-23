@@ -12,11 +12,14 @@ export async function POST(request: Request) {
   setAIContext(auth.id, "/api/papers/overview");
 
   try {
-    const { query, papers, provider = "deepseek-fast" } = await request.json();
+    const { query, papers, totalCount, provider = "deepseek-fast" } = await request.json();
 
     if (!papers?.length) {
       return NextResponse.json({ error: "No papers to analyze" }, { status: 400 });
     }
+
+    const effectiveTotal =
+      typeof totalCount === "number" && totalCount > papers.length ? totalCount : papers.length;
 
     const paperList = papers
       .map(
@@ -72,13 +75,18 @@ Format requirements:
 - Analysis should be deep, not surface-level
 - Minimum 1500 Chinese characters, be thorough and comprehensive`;
 
+    const countNote =
+      effectiveTotal > papers.length
+        ? `本次检索共获得 ${effectiveTotal} 篇文献（以下列出综合排名前 ${papers.length} 篇核心代表文献用于深度分析。请在「一、整体概况」中准确报告共检索到 ${effectiveTotal} 篇文献，并说明下文深度剖析基于综合排名前 ${papers.length} 篇核心文献）:`
+        : `检索到 ${papers.length} 篇文献:`;
+
     const stream = streamAI({
       provider: provider as AIProvider,
       signal: request.signal,
       messages: [
         {
           role: "user",
-          content: `用户检索主题: "${query}"\n\n检索到 ${papers.length} 篇文献:\n\n${paperList}\n\n请对以上检索结果进行全面、深入的概览分析。`,
+          content: `用户检索主题: "${query}"\n\n${countNote}\n\n${paperList}\n\n请对以上检索结果进行全面、深入的概览分析。`,
         },
       ],
       system,
